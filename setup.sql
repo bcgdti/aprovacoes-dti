@@ -152,3 +152,8 @@ drop policy if exists "imagens_ajuste_select" on storage.objects;
 create policy "imagens_ajuste_insert" on storage.objects for insert to anon with check (bucket_id = 'imagens-ajuste');
 create policy "imagens_ajuste_update" on storage.objects for update to anon using (bucket_id = 'imagens-ajuste');
 create policy "imagens_ajuste_select" on storage.objects for select to anon using (bucket_id = 'imagens-ajuste');
+
+-- 11. Texto sugerido por quem aprova (2026-11-26)
+-- No "Solicitar ajustes", quem aprova pode mandar o texto pronto: { texto, por, data }.
+-- O autor aceita (o conteúdo fica aprovado), ajusta a partir dele ou mantém a própria versão. Limpo a cada reenvio.
+alter table conteudos add column if not exists sugestao jsonb default null;

@@ -448,6 +448,9 @@ fieldset.form-sec > legend + *{ clear:both; }
 .tl-head{ display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; font-size:14.5px; min-height:28px; padding-top:4px; box-sizing:border-box; }
 .tl-date{ font-size:13px; color:var(--ink-2); }
 .tl-tag{ font-size:11.5px; font-weight:700; color:var(--accent); background:color-mix(in srgb, var(--accent) 10%, transparent); padding:2px 8px; border-radius:999px; }
+.tl-sugestao{ display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+.tl-sugestao > .content-text, .tl-sugestao > .content-block{ flex-basis:100%; margin-top:6px; }
+.sugestao-texto{ max-height:320px; overflow:auto; }
 .tl-tag.is-link{ color:var(--ink-2); background:color-mix(in srgb, var(--ink-2) 10%, transparent); font-weight:600; }
 .link-versao{ display:flex; flex-direction:column; gap:6px; }
 .link-versao .input:disabled{ opacity:.65; }
@@ -1550,6 +1553,12 @@ async function syncNotion(item) {
 function DecisionPanel({ item, onUpdate, toast, reverter, por, close }) {
   const [mode, setMode] = useS(reverter ? "ajustes" : null); // null | "ajustes" | "aprovar"
   const [comment, setComment] = useS("");
+  // Sugestão: quem aprova manda o texto do jeito que quer; o autor aceita (e já fica aprovado), ajusta ou mantém o dele.
+  const textoAtual = item.versaoCorrigida || item.conteudo || "";
+  const [sugerir, setSugerir] = useS(false);
+  const [sugestao, setSugestao] = useS(textoAtual);
+  const sugestaoValida = sugerir && sugestao.trim() && normalizarMarcado(sugestao) !== normalizarMarcado(textoAtual);
+  const podeEnviarAjustes = !!comment.trim() || !!sugestaoValida;
   const [images, setImages] = useS([]); // File[]
   const [docs, setDocs] = useS([]); // File[]
   const [uploading, setUploading] = useS(false);
@@ -1567,7 +1576,8 @@ function DecisionPanel({ item, onUpdate, toast, reverter, por, close }) {
   }
 
   async function requestChanges() {
-    if (!comment.trim()) return;
+    if (sugerir && !sugestaoValida) { toast("O texto sugerido está igual ao atual. Edite o texto ou desmarque a sugestão.", "error"); return; }
+    if (!podeEnviarAjustes) return;
     setUploading(true);
     let urls = [];
     let anexos = [];
@@ -1606,6 +1616,7 @@ function DecisionPanel({ item, onUpdate, toast, reverter, por, close }) {
       dataDecisao: quando,
       imagensAjuste: urls,
       anexosAprovacao: anexos,
+      sugestao: sugestaoValida ? { texto: sugestao, por: por || item.aprovador, data: quando } : null,
       ...reversao,
     });
     toast(reverter ? "Aprovação revertida. Ajustes solicitados ao autor." : "Ajustes solicitados ao autor.", "info");
@@ -1640,7 +1651,17 @@ function DecisionPanel({ item, onUpdate, toast, reverter, por, close }) {
       {mode === "ajustes" && (
         <>
           <CampoTexto rows={3} value={comment} onChange={setComment} autoFocus
-            placeholder="Descreva os ajustes necessários (obrigatório)." />
+            placeholder={sugerir ? "Comentário para o autor (opcional quando há texto sugerido)." : "Descreva os ajustes necessários (obrigatório)."} />
+          <label className="cc-check">
+            <input type="checkbox" checked={sugerir} onChange={(e) => { setSugerir(e.target.checked); if (e.target.checked && !sugestao.trim()) setSugestao(textoAtual); }} />
+            <span>Sugerir o texto pronto (o autor pode aceitar e o conteúdo já fica aprovado)</span>
+          </label>
+          {sugerir && (
+            <div className="link-versao">
+              <label className="field-label">Texto sugerido</label>
+              <CampoTexto rows={8} value={sugestao} onChange={setSugestao} placeholder="Edite o texto do jeito que deve ficar." />
+            </div>
+          )}
           <div style={{marginTop:8}}>
             <div style={{fontSize:12.5,color:"var(--ink-3)",marginBottom:6,fontWeight:500}}>
               Imagens de referência <span style={{fontWeight:400}}>({images.length}/5, opcional)</span>
@@ -1711,8 +1732,8 @@ function DecisionPanel({ item, onUpdate, toast, reverter, por, close }) {
         {mode === "ajustes" && (
           <>
             <Button variant="ghost" size="sm" onClick={() => (reverter && close ? close() : setMode(null))}>Voltar</Button>
-            <Button variant="danger" icon="edit" disabled={!comment.trim() || uploading} onClick={requestChanges}>
-              {uploading ? "Enviando..." : reverter ? "Reverter e pedir ajustes" : "Confirmar ajustes"}
+            <Button variant="danger" icon="edit" disabled={!podeEnviarAjustes || uploading} onClick={requestChanges}>
+              {uploading ? "Enviando..." : reverter ? (sugestaoValida ? "Reverter e enviar sugestão" : "Reverter e pedir ajustes") : (sugestaoValida ? "Enviar sugestão" : "Confirmar ajustes")}
             </Button>
           </>
         )}
@@ -1929,6 +1950,12 @@ function proximoPasso(item, currentUser) {
         sub: [c.motivo, c.por && "por " + c.por, c.data && "em " + fmtDate(c.data)].filter(Boolean).join(" · ") };
     }
     case "Ajustes solicitados": {
+      if (item.sugestao) {
+        const sp = item.sugestao.por;
+        return { tom: "ajustes", agora: `${voce(item.autor) ? "você decide" : item.autor + " decide"} sobre a sugestão de texto`,
+          titulo: `Próximo passo: ${voce(item.autor) ? "você decide" : item.autor + " decide"} sobre ${voce(sp) ? "a sua sugestão" : "a sugestão de " + sp}`,
+          sub: "Aceitar (já fica aprovado), ajustar a partir da sugestão ou manter a versão " + n + "." };
+      }
       const quem = quemPediuAjustes(item);
       return { tom: "ajustes", agora: `${voce(item.autor) ? "você envia" : item.autor + " envia"} a versão ${n + 1}`,
         titulo: `Próximo passo: ${voce(item.autor) ? "você envia" : item.autor + " envia"} a versão ${n + 1}`,
@@ -2009,7 +2036,7 @@ function desfazerVersao(item, por) {
     patch = { ...base, ...decisaoGuardada, status: u.statusAnterior }; volta = u.statusAnterior;
   } else { // reenvio depois de "Ajustes solicitados"
     if (!semDecisao) return null;
-    patch = { ...base, ...decisaoGuardada, imagensAjuste: u.imagensAjuste || [], status: "Ajustes solicitados" }; volta = "Ajustes solicitados";
+    patch = { ...base, ...decisaoGuardada, imagensAjuste: u.imagensAjuste || [], sugestao: u.sugestao || null, status: "Ajustes solicitados" }; volta = "Ajustes solicitados";
   }
   const registro = { campo: "versaoDesfeita", rodada: n, anterior: item.versaoCorrigida || item.conteudo || "",
     link: item.linkMidia || "", nota: u.nota || "", enviadaEm: u.dataReenvio || "", por: por || "", data: nowStr() };
@@ -2028,6 +2055,8 @@ function linhaDoTempo(item) {
     const ent = k >= 2 ? hist[k - 2] : null;
     if (ent && ent.tipo === "autor") return { antecipada: true, nota: ent.nota };
     if (ent && ent.tipo === "posAprovacao") return { posAprovacao: true, reabriu: !!ent.reabriu, nota: ent.nota };
+    if (ent && ent.origem) return { origem: ent.origem, sugeridaPor: ent.sugestao && ent.sugestao.por, nota: ent.nota };
+    if (ent && ent.nota) return { nota: ent.nota };
     return {};
   };
   // Atualizações seguidas sem nova aprovação guardam a mesma aprovação: mostra só uma vez.
@@ -2063,7 +2092,7 @@ function linhaDoTempo(item) {
     const decisoes = [];
     if (h.comentario || (!h.parecerSecundario && !h.statusExterno))
       decisoes.push({ tipo: "ajustes", n: k, quem: h.aprovador, data: h.dataDecisao, comentario: h.comentario,
-        imagens: h.imagensAjuste, anexos: h.anexosAprovacao });
+        imagens: h.imagensAjuste, anexos: h.anexosAprovacao, sugestao: h.sugestao });
     if (h.statusExterno) decisoes.push({ tipo: "externa", n: k, quem: h.contatoExterno || item.contatoExterno,
       status: h.statusExterno, data: h.dataExterna, comentario: h.comentarioExterno });
     ev.push(...decisoes.sort(porData));
@@ -2078,10 +2107,12 @@ function linhaDoTempo(item) {
   const st = item.status === "Cancelado" ? ((item.cancelamento || {}).statusAnterior || "") : item.status;
   if (st === "Ajustes solicitados" && (item.comentarios || (item.parecerSecundario !== "Com ressalvas" && item.statusExterno !== "Com ressalvas")))
     decisoes.push({ tipo: "ajustes", n, atual: true, quem: item.aprovador, data: item.dataDecisao, comentario: item.comentarios,
-      imagens: item.imagensAjuste, anexos: item.anexosAprovacao });
+      imagens: item.imagensAjuste, anexos: item.anexosAprovacao, sugestao: item.sugestao });
   // Depois de uma atualização sem nova aprovação, a aprovação (e a externa) já aparece na versão anterior.
   const ultH = hist[N - 1];
-  if ((st === "Aguardando aprovação externa" || st === "Aprovado") && item.dataDecisao && !mesmaAprovacao(ultH, item))
+  if ((st === "Aprovado" || st === "Aguardando aprovação externa") && ultH && ultH.origem === "aceita" && item.dataDecisao === ultH.dataReenvio)
+    decisoes.push({ tipo: "aprovou", n, atual: true, quem: (ultH.sugestao && ultH.sugestao.por) || item.aprovador, data: item.dataDecisao, porSugestao: true });
+  else if ((st === "Aguardando aprovação externa" || st === "Aprovado") && item.dataDecisao && !mesmaAprovacao(ultH, item))
     decisoes.push({ tipo: "aprovou", n, atual: true, quem: item.aprovador, data: item.dataDecisao, comentario: item.comentarios });
   if (item.statusExterno && !mesmaExterna(ultH, item)) decisoes.push({ tipo: "externa", n, atual: true, quem: item.contatoExterno,
     status: item.statusExterno, data: item.dataExterna, comentario: item.comentarioExterno });
@@ -2278,12 +2309,12 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
     if (e.tipo === "versao") {
       dot = <span className="tl-dot is-versao">V{e.n}</span>;
       const campoEd = e.n === 1 ? "conteudo" : (e.atual ? "versaoCorrigida" : null);
-      head = <><b>{item.autor} enviou a versão {e.n}{e.antecipada ? " antes da decisão" : e.posAprovacao ? " depois da aprovação" : ""}</b>{quando}{e.atual && eventos.filter(x => x.tipo === "versao").length > 1 && <span className="tl-tag">versão atual</span>}{campoEd && <EditedTag item={item} campo={campoEd} />}
+      head = <><b>{e.origem === "aceita" ? `${item.autor} aceitou a sugestão de ${e.sugeridaPor || "quem aprova"} (versão ${e.n})` : <>{item.autor} enviou a versão {e.n}{e.antecipada ? " antes da decisão" : e.posAprovacao ? " depois da aprovação" : e.origem === "ajustada" ? ` a partir da sugestão de ${e.sugeridaPor || "quem aprova"}` : ""}</>}</b>{quando}{e.atual && eventos.filter(x => x.tipo === "versao").length > 1 && <span className="tl-tag">versão atual</span>}{campoEd && <EditedTag item={item} campo={campoEd} />}
         {e.linkMantido && <span className="tl-tag is-link" title="O link é o mesmo da versão anterior; o arquivo dentro dele foi atualizado">mesmo link · arquivo atualizado em {fmtDate(e.data)}</span>}
         {e.linkNovo && <span className="tl-tag is-link" title="Esta versão trocou o link da arte">link novo</span>}
         {e.posAprovacao && <span className="tl-tag is-link">{e.reabriu ? "pediu nova aprovação" : "atualização sem nova aprovação"}</span>}</>;
       const versao = e.n === 1 ? "original" : (e.atual ? "corrigida" : "anterior");
-      const notaAutor = (e.antecipada || e.posAprovacao) && e.nota ? <div className="tl-box"><p><b>O que mudou:</b> {e.nota}</p></div> : null;
+      const notaAutor = e.nota ? <div className="tl-box"><p><b>{e.antecipada || e.posAprovacao ? "O que mudou:" : "Comentário:"}</b> {e.nota}</p></div> : null;
       // Mudanças em relação à versão anterior (quando as duas têm o texto guardado).
       const ant = e.n >= 2 && e.texto != null ? eventos.find((x) => x.tipo === "versao" && x.n === e.n - 1 && x.texto != null) : null;
       const chaveM = "m" + e.n;
@@ -2320,17 +2351,29 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       }
     } else if (e.tipo === "ajustes") {
       dot = <span className="tl-dot"><Avatar name={e.quem} size={28} /></span>;
-      head = <><b>{e.quem} {e.reverteu ? "reverteu a aprovação e pediu ajustes" : "pediu ajustes"} na versão {e.n}</b>{quando}{e.atual && <EditedTag item={item} campo="comentarios" />}</>;
+      head = <><b>{e.quem} {e.reverteu ? "reverteu a aprovação e " : ""}{e.sugestao ? "sugeriu um novo texto para a versão" : "pediu ajustes na versão"} {e.n}</b>{quando}{e.atual && <EditedTag item={item} campo="comentarios" />}</>;
+      const chaveS = "s" + e.n + (e.data || "");
+      const verS = abertas[chaveS]; // undefined | "texto" | "mudou"
+      const versaoAlvo = eventos.find((x) => x.tipo === "versao" && x.n === e.n);
       corpo = <>
         {e.atual
           ? Comentario({ field: "principal", valor: e.comentario, pode: isApprover && !!e.comentario, tom: item.status === "Ajustes solicitados" ? "warn" : null })
           : (e.comentario ? <div className="tl-box"><p><TextoFormatado texto={e.comentario} /></p></div> : null)}
+        {e.sugestao && (
+          <div className="tl-sugestao">
+            <span className="tl-sub">Enviou o texto sugerido:</span>
+            <button className="tl-link" onClick={() => setAbertas({ ...abertas, [chaveS]: verS === "texto" ? undefined : "texto" })}>{verS === "texto" ? "ocultar" : "ver texto"}</button>
+            <button className="tl-link" onClick={() => setAbertas({ ...abertas, [chaveS]: verS === "mudou" ? undefined : "mudou" })}>{verS === "mudou" ? "ocultar" : "ver o que mudou"}</button>
+            {verS === "texto" && <div className="content-text"><TextoFormatado texto={e.sugestao.texto} /></div>}
+            {verS === "mudou" && <DiffTexto antes={versaoAlvo && versaoAlvo.texto != null ? versaoAlvo.texto : ""} depois={e.sugestao.texto} nAntes={e.n} />}
+          </div>
+        )}
         {Anexos({ imagens: e.imagens, anexos: e.anexos })}
       </>;
     } else if (e.tipo === "aprovou") {
       dot = <span className="tl-dot is-ok"><Icon name="check2" size={15} /></span>;
-      head = <><b>{e.quem} aprovou a versão {e.n}</b>{quando}{e.revertida ? <span className="tl-tag is-link">aprovação revertida</span> : <EditedTag item={item} campo="comentarios" />}</>;
-      corpo = e.revertida
+      head = <><b>{e.quem} aprovou a versão {e.n}</b>{quando}{e.revertida ? <span className="tl-tag is-link">aprovação revertida</span> : e.porSugestao ? <span className="tl-tag is-link">sugestão aceita</span> : <EditedTag item={item} campo="comentarios" />}</>;
+      corpo = e.porSugestao ? null : e.revertida
         ? (e.comentario ? <div className="tl-box"><p><TextoFormatado texto={e.comentario} /></p></div> : null)
         : Comentario({ field: "principal", valor: e.comentario, pode: isApprover && !!e.comentario });
     } else if (e.tipo === "secundario") {
@@ -2420,8 +2463,9 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       {isSecondary && ((item.status === "Aguardando aprovação" && !item.parecerSecundario) || item.status === "Aprovado") && (
         <SecondaryPanel item={item} onUpdate={onUpdate} onDelete={onDelete} toast={toast} />
       )}
-      {item.status === "Ajustes solicitados" && isAuthor && (
-        <ResendPanel item={item} onUpdate={onUpdate} onDelete={onDelete} toast={toast} />
+      {item.status === "Ajustes solicitados" && isAuthor && (item.sugestao
+        ? <SugestaoPanel key={item.sugestao.data} item={item} onUpdate={onUpdate} toast={toast} />
+        : <ResendPanel item={item} onUpdate={onUpdate} onDelete={onDelete} toast={toast} />
       )}
       {painel === "novaVersao" && (podeNovaVersao || podeAtualizarAprovado) && <NovaVersaoPanel item={item} onUpdate={onUpdate} toast={toast} close={fechar} />}
       {externaAberta && <ExternalPanel item={item} onUpdate={onUpdate} toast={toast} />}
@@ -2986,8 +3030,10 @@ function dadosLinkVersao(item, link, mesmo) {
   };
 }
 
-function ResendPanel({ item, onUpdate, toast }) {
-  const [text, setText] = useS(item.versaoCorrigida || item.conteudo);
+// origem: "ajustada" quando o autor parte do texto sugerido por quem aprova.
+function ResendPanel({ item, onUpdate, toast, textoInicial, origem, titulo, close }) {
+  const [text, setText] = useS(textoInicial != null ? textoInicial : (item.versaoCorrigida || item.conteudo));
+  const [nota, setNota] = useS("");
   const [checkIA, setCheckIA] = useS(false);
   const [link, setLink] = useS(item.linkMidia || "");
   const [mesmo, setMesmo] = useS(false);
@@ -3003,6 +3049,9 @@ function ResendPanel({ item, onUpdate, toast }) {
     const entrada = {
       ...lk.entrada,
       ...(manterExterna ? { externaMantida: true } : {}),
+      ...(item.sugestao ? { sugestao: item.sugestao } : {}),
+      ...(origem ? { origem } : {}),
+      ...(nota.trim() ? { nota: nota.trim() } : {}),
       rodada: (item.historicoAjustes || []).length + 1,
       aprovador: item.aprovador,
       comentario: item.comentarios,
@@ -3027,18 +3076,22 @@ function ResendPanel({ item, onUpdate, toast }) {
       parecerSecundario: "", comentarioSecundario: "",
       ...(manterExterna ? {} : { statusExterno: "", comentarioExterno: "", dataExterna: "" }),
       imagensAjuste: [], anexosAprovacao: [],
+      sugestao: null,
       ...lk.patch,
       historicoAjustes: [...(item.historicoAjustes || []), entrada],
     });
     toast("Versão corrigida reenviada para a fila.", "success");
+    if (close) close();
   }
 
   return (
     <div className="action-block">
-      <div className="action-head"><Icon name="edit" size={16} /><strong>Versão corrigida</strong></div>
+      <div className="action-head"><Icon name="edit" size={16} /><strong>{titulo || "Versão corrigida"}</strong></div>
       <p className="action-note">Edite abaixo a versão com os ajustes pedidos e reenvie. A versão original continua visível para comparação.</p>
       <CampoTexto rows={7} value={text} onChange={setText}
         placeholder="Cole/edite aqui a versão corrigida do conteúdo." />
+      <input className="input" value={nota} onChange={(e) => setNota(e.target.value)}
+        placeholder={item.sugestao ? "Comentário para quem aprova (opcional — ex.: por que mantive esta parte)" : "Comentário para quem aprova (opcional)"} />
       <LinkVersaoCampo item={item} link={link} setLink={setLink} mesmo={mesmo} setMesmo={setMesmo} />
       {exigeCheck && (
         <>
@@ -3055,6 +3108,79 @@ function ResendPanel({ item, onUpdate, toast }) {
       <div className="action-row">
         <Button variant="primary" icon="send" disabled={!text.trim() || (exigeCheck && !checkIA)} onClick={resend}>Reenviar versão corrigida</Button>
       </div>
+    </div>
+  );
+}
+
+/* ════════════════════ SUGESTÃO DE QUEM APROVA (autor decide) ════════════════════ */
+// Aceitar: o texto sugerido vira a próxima versão e o card fica aprovado (ou segue para a externa).
+// Ajustar: abre a versão corrigida com o texto sugerido. Manter: abre a versão corrigida com o texto do autor.
+function SugestaoPanel({ item, onUpdate, toast }) {
+  const [caminho, setCaminho] = useS(null); // null | "ajustar" | "manter" | "aceitar"
+  const [verMudou, setVerMudou] = useS(false);
+  const sg = item.sugestao;
+  const atual = item.versaoCorrigida || item.conteudo || "";
+  const n = (item.historicoAjustes || []).length + 1;
+  if (!sg) return null;
+
+  function aceitar() {
+    const manterExterna = !!item.statusExterno && !!reversaoAtual(item);
+    const quando = nowStr();
+    const entrada = {
+      rodada: n, origem: "aceita", sugestao: sg,
+      ...(manterExterna ? { externaMantida: true } : {}),
+      aprovador: item.aprovador, comentario: item.comentarios, dataDecisao: item.dataDecisao,
+      dataReenvio: quando, texto: atual, linkMidia: item.linkMidia || "", linkMantido: false,
+      secundario: item.aprovadorSecundario || "", parecerSecundario: item.parecerSecundario || "",
+      comentarioSecundario: item.comentarioSecundario || "",
+      contatoExterno: item.contatoExterno || "", statusExterno: item.statusExterno || "",
+      comentarioExterno: item.comentarioExterno || "", dataExterna: item.dataExterna || "",
+      imagensAjuste: item.imagensAjuste || [], anexosAprovacao: item.anexosAprovacao || [],
+    };
+    const externa = manterExterna ? item.statusExterno : "";
+    const externaOk = !item.precisaExterna || externa === "Aprovado";
+    const patch = {
+      versaoCorrigida: sg.texto,
+      status: externaOk ? "Aprovado" : "Aguardando aprovação externa",
+      comentarios: "", dataDecisao: quando,
+      parecerSecundario: "", comentarioSecundario: "",
+      ...(manterExterna ? {} : { statusExterno: "", comentarioExterno: "", dataExterna: "" }),
+      imagensAjuste: [], anexosAprovacao: [],
+      sugestao: null,
+      historicoAjustes: [...(item.historicoAjustes || []), entrada],
+    };
+    onUpdate(item.id, patch);
+    if (externaOk) syncNotion({ ...item, ...patch }).catch(() => {});
+    toast(externaOk ? `Sugestão aceita: versão ${n + 1} aprovada.` : `Sugestão aceita: versão ${n + 1} aprovada internamente, aguardando a externa.`, "success");
+  }
+
+  if (caminho === "ajustar")
+    return <ResendPanel item={item} onUpdate={onUpdate} toast={toast} textoInicial={sg.texto} origem="ajustada"
+      titulo={`Ajustar a partir da sugestão de ${sg.por}`} close={() => setCaminho(null)} />;
+  if (caminho === "manter")
+    return <ResendPanel item={item} onUpdate={onUpdate} toast={toast} titulo="Manter a minha versão (com ajustes, se quiser)" close={() => setCaminho(null)} />;
+  return (
+    <div className="action-block">
+      <div className="action-head"><Icon name="edit" size={16} /><strong>{sg.por} sugeriu um novo texto</strong></div>
+      <p className="action-note">Se aceitar, este texto vira a versão {n + 1} e já fica aprovado{item.precisaExterna && item.statusExterno !== "Aprovado" ? " internamente (falta a externa)" : ""}.</p>
+      {verMudou ? <DiffTexto antes={atual} depois={sg.texto} nAntes={n} />
+        : <div className="content-text sugestao-texto"><TextoFormatado texto={sg.texto} /></div>}
+      <button className="tl-link" style={{ alignSelf: "flex-start" }} onClick={() => setVerMudou(!verMudou)}>
+        {verMudou ? "Ver só o texto sugerido" : `Ver o que mudou em relação à versão ${n}`}
+      </button>
+      {caminho === "aceitar" ? (
+        <div className="action-row">
+          <span className="action-note" style={{ marginRight: "auto" }}>Confirmar? O texto sugerido vira a versão {n + 1}.</span>
+          <Button variant="ghost" size="sm" onClick={() => setCaminho(null)}>Voltar</Button>
+          <Button variant="primary" icon="check2" onClick={aceitar}>Aceitar e aprovar</Button>
+        </div>
+      ) : (
+        <div className="action-row" style={{ flexWrap: "wrap" }}>
+          <Button variant="ghost" size="sm" onClick={() => setCaminho("manter")}>Manter a minha versão</Button>
+          <Button variant="ghost" size="sm" onClick={() => setCaminho("ajustar")}>Ajustar a sugestão</Button>
+          <Button variant="primary" icon="check2" onClick={() => setCaminho("aceitar")}>Aceitar a sugestão</Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -3822,6 +3948,7 @@ function fromDb(r) {
     notionId: r.notion_id || '',
     cancelamento: r.cancelamento || null,
     edicoes: Array.isArray(r.edicoes) ? r.edicoes : [],
+    sugestao: r.sugestao || null, // texto pronto sugerido por quem aprova: { texto, por, data }
   };
 }
 
