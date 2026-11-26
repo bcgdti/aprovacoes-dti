@@ -1546,8 +1546,9 @@ async function syncNotion(item) {
 }
 
 /* ════════════════════ PAINEL DE DECISÃO ════════════════════ */
-function DecisionPanel({ item, onUpdate, toast }) {
-  const [mode, setMode] = useS(null); // null | "ajustes" | "aprovar"
+// reverter: card já aprovado; abre direto no pedido de ajustes e registra a aprovação desfeita em "edicoes".
+function DecisionPanel({ item, onUpdate, toast, reverter, por, close }) {
+  const [mode, setMode] = useS(reverter ? "ajustes" : null); // null | "ajustes" | "aprovar"
   const [comment, setComment] = useS("");
   const [images, setImages] = useS([]); // File[]
   const [docs, setDocs] = useS([]); // File[]
@@ -1592,15 +1593,24 @@ function DecisionPanel({ item, onUpdate, toast }) {
       setUploading(false);
       return;
     }
+    const quando = now();
+    // Reverter: guarda a aprovação que está sendo desfeita (a externa fica como está e segue para a próxima versão).
+    const reversao = reverter ? { edicoes: [...(item.edicoes || []), {
+      campo: "aprovacaoRevertida", rodada: (item.historicoAjustes || []).length + 1, statusAnterior: item.status,
+      aprovador: item.aprovador, anterior: item.comentarios || "", dataDecisaoAnterior: item.dataDecisao || "",
+      por: por || item.aprovador, data: quando,
+    }] } : {};
     onUpdate(item.id, {
       status: "Ajustes solicitados",
       comentarios: comment.trim(),
-      dataDecisao: now(),
+      dataDecisao: quando,
       imagensAjuste: urls,
       anexosAprovacao: anexos,
+      ...reversao,
     });
-    toast("Ajustes solicitados ao autor.", "info");
+    toast(reverter ? "Aprovação revertida. Ajustes solicitados ao autor." : "Ajustes solicitados ao autor.", "info");
     setUploading(false);
+    if (reverter && close) close();
   }
 
   function onFileChange(e) {
@@ -1625,7 +1635,8 @@ function DecisionPanel({ item, onUpdate, toast }) {
 
   return (
     <div className="action-block decision">
-      <div className="action-head"><Icon name="thumbUp" size={16} /><strong>Sua decisão</strong></div>
+      <div className="action-head"><Icon name={reverter ? "edit" : "thumbUp"} size={16} /><strong>{reverter ? "Reverter aprovação e pedir ajustes" : "Sua decisão"}</strong></div>
+      {reverter && <p className="action-note">A aprovação{item.dataDecisao ? " de " + fmtDate(item.dataDecisao) : ""} fica registrada na linha do tempo e o card volta para {item.autor} enviar uma nova versão.{item.statusExterno ? " O retorno externo continua valendo." : ""}</p>}
       {mode === "ajustes" && (
         <>
           <CampoTexto rows={3} value={comment} onChange={setComment} autoFocus
@@ -1699,9 +1710,9 @@ function DecisionPanel({ item, onUpdate, toast }) {
         )}
         {mode === "ajustes" && (
           <>
-            <Button variant="ghost" size="sm" onClick={() => setMode(null)}>Voltar</Button>
+            <Button variant="ghost" size="sm" onClick={() => (reverter && close ? close() : setMode(null))}>Voltar</Button>
             <Button variant="danger" icon="edit" disabled={!comment.trim() || uploading} onClick={requestChanges}>
-              {uploading ? "Enviando..." : "Confirmar ajustes"}
+              {uploading ? "Enviando..." : reverter ? "Reverter e pedir ajustes" : "Confirmar ajustes"}
             </Button>
           </>
         )}
@@ -1894,10 +1905,15 @@ function diasDesde(s) {
 const plural = (n, um, varios) => n + " " + (n === 1 ? um : varios);
 
 // Quem pediu os ajustes da rodada atual: principal, secundário ou externo.
+// Reversão de aprovação ligada ao pedido de ajustes atual (mesma data), se houver.
+function reversaoAtual(it) {
+  return (it.edicoes || []).filter((x) => x.campo === "aprovacaoRevertida" && x.data === it.dataDecisao).pop() || null;
+}
 function quemPediuAjustes(it) {
   if (it.statusExterno === "Com ressalvas" && !it.comentarios) return it.contatoExterno || "o aprovador externo";
   if (it.parecerSecundario === "Com ressalvas" && !it.comentarios) return it.aprovadorSecundario;
-  return it.aprovador;
+  const rv = it.status === "Ajustes solicitados" ? reversaoAtual(it) : null;
+  return rv ? rv.por : it.aprovador;
 }
 
 // Faixa do topo: situação e próximo passo, do ponto de vista de quem está vendo.
@@ -2016,7 +2032,7 @@ function linhaDoTempo(item) {
   };
   // Atualizações seguidas sem nova aprovação guardam a mesma aprovação: mostra só uma vez.
   const mesmaAprovacao = (a, b) => !!(a && b && a.tipo === "posAprovacao" && !a.reabriu && a.dataDecisao === b.dataDecisao);
-  const mesmaExterna = (a, b) => !!(a && b && a.tipo === "posAprovacao" && !a.reabriu && a.statusExterno === b.statusExterno && a.dataExterna === b.dataExterna);
+  const mesmaExterna = (a, b) => !!(a && b && ((a.tipo === "posAprovacao" && !a.reabriu) || a.externaMantida) && a.statusExterno === b.statusExterno && a.dataExterna === b.dataExterna);
   // Link de cada versão: a versão k (antiga) guarda o link em hist[k-1].linkMidia; a atual usa item.linkMidia.
   // Rodadas anteriores a 17/11/2026 não guardavam o link (linkMidia undefined).
   const linkDe = (k) => k <= N ? hist[k - 1].linkMidia : (item.linkMidia || "");
@@ -2070,6 +2086,25 @@ function linhaDoTempo(item) {
   if (item.statusExterno && !mesmaExterna(ultH, item)) decisoes.push({ tipo: "externa", n, atual: true, quem: item.contatoExterno,
     status: item.statusExterno, data: item.dataExterna, comentario: item.comentarioExterno });
   ev.push(...decisoes.sort(porData));
+  // Aprovações revertidas: a aprovação volta para a linha do tempo, e o pedido de ajustes da mesma data vira "reverteu".
+  (item.edicoes || []).filter((x) => x.campo === "aprovacaoRevertida").forEach((x) => {
+    ev.forEach((e) => { if (e.tipo === "ajustes" && e.n === x.rodada && e.data === x.data) { e.reverteu = true; e.quem = x.por; } });
+    const ja = ev.find((e) => e.tipo === "aprovou" && e.data === x.dataDecisaoAnterior && e.quem === x.aprovador);
+    if (ja) { ja.revertida = true; return; } // a aprovação já aparece (ex.: atualização depois da aprovação)
+    const t = parseData(x.dataDecisaoAnterior) || 0;
+    const i = ev.findIndex((e) => e.data && (parseData(e.data) || 0) > t);
+    const d = { tipo: "aprovou", n: x.rodada, quem: x.aprovador, data: x.dataDecisaoAnterior, comentario: x.anterior, revertida: true };
+    if (i < 0) ev.push(d); else ev.splice(i, 0, d);
+  });
+  // Um mesmo retorno externo mantido entre versões aparece uma vez só (na primeira).
+  const vistas = new Set();
+  const unicas = ev.filter((e) => {
+    if (e.tipo !== "externa" || !e.data) return true;
+    const k = e.status + "|" + e.data;
+    if (vistas.has(k)) return false;
+    vistas.add(k); return true;
+  });
+  ev.length = 0; ev.push(...unicas);
   // Versões desfeitas entram na posição cronológica (pela data em que foram desfeitas).
   (item.edicoes || []).filter((x) => x.campo === "versaoDesfeita").forEach((x) => {
     const t = parseData(x.data) || 0;
@@ -2164,7 +2199,10 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
   const podeAtualizarAprovado = isAuthor && STATUS_POS_APROVACAO.includes(item.status);
   // Desfazer a última versão: autor ou perfil master, enquanto ninguém agiu sobre ela.
   const desfazer = (isAuthor || PERFIS_MASTER.includes(currentUser)) ? desfazerVersao(item, currentUser) : null;
+  // Reverter a aprovação e pedir ajustes: aprovador principal ou perfil master, em card aprovado (ou aguardando a externa).
+  const podeReverter = (isApprover || PERFIS_MASTER.includes(currentUser)) && STATUS_POS_APROVACAO.includes(item.status);
   const acoes = [
+    podeReverter && { label: "Reverter aprovação e pedir ajustes", run: () => setPainel("reverter") },
     podeNovaVersao && { label: "Enviar nova versão", run: () => setPainel("novaVersao") },
     podeAtualizarAprovado && { label: "Enviar atualização (nova versão)", run: () => setPainel("novaVersao") },
     desfazer && { label: `Desfazer versão ${desfazer.n}`, run: () => setPainel("desfazer") },
@@ -2282,7 +2320,7 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       }
     } else if (e.tipo === "ajustes") {
       dot = <span className="tl-dot"><Avatar name={e.quem} size={28} /></span>;
-      head = <><b>{e.quem} pediu ajustes na versão {e.n}</b>{quando}{e.atual && <EditedTag item={item} campo="comentarios" />}</>;
+      head = <><b>{e.quem} {e.reverteu ? "reverteu a aprovação e pediu ajustes" : "pediu ajustes"} na versão {e.n}</b>{quando}{e.atual && <EditedTag item={item} campo="comentarios" />}</>;
       corpo = <>
         {e.atual
           ? Comentario({ field: "principal", valor: e.comentario, pode: isApprover && !!e.comentario, tom: item.status === "Ajustes solicitados" ? "warn" : null })
@@ -2291,8 +2329,10 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       </>;
     } else if (e.tipo === "aprovou") {
       dot = <span className="tl-dot is-ok"><Icon name="check2" size={15} /></span>;
-      head = <><b>{e.quem} aprovou a versão {e.n}</b>{quando}<EditedTag item={item} campo="comentarios" /></>;
-      corpo = Comentario({ field: "principal", valor: e.comentario, pode: isApprover && !!e.comentario });
+      head = <><b>{e.quem} aprovou a versão {e.n}</b>{quando}{e.revertida ? <span className="tl-tag is-link">aprovação revertida</span> : <EditedTag item={item} campo="comentarios" />}</>;
+      corpo = e.revertida
+        ? (e.comentario ? <div className="tl-box"><p><TextoFormatado texto={e.comentario} /></p></div> : null)
+        : Comentario({ field: "principal", valor: e.comentario, pode: isApprover && !!e.comentario });
     } else if (e.tipo === "secundario") {
       dot = <span className="tl-dot"><Avatar name={e.quem} size={28} /></span>;
       head = <><b>{e.quem} (secundário): {e.parecer.toLowerCase()}</b>{e.atual && <EditedTag item={item} campo="comentarioSecundario" />}</>;
@@ -2386,6 +2426,7 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       {painel === "novaVersao" && (podeNovaVersao || podeAtualizarAprovado) && <NovaVersaoPanel item={item} onUpdate={onUpdate} toast={toast} close={fechar} />}
       {externaAberta && <ExternalPanel item={item} onUpdate={onUpdate} toast={toast} />}
       {painel === "cancelar" && <CancelPanel item={item} currentUser={currentUser} onUpdate={onUpdate} toast={toast} close={fechar} />}
+      {painel === "reverter" && podeReverter && <DecisionPanel item={item} onUpdate={onUpdate} toast={toast} reverter por={currentUser} close={fechar} />}
       {painel === "desfazer" && desfazer && (
         <div className="action-block">
           <div className="action-head"><Icon name="x" size={16} /><strong>Desfazer a versão {desfazer.n}</strong></div>
@@ -2957,8 +2998,11 @@ function ResendPanel({ item, onUpdate, toast }) {
     if (exigeCheck && !checkIA) { toast("Confirme que passou a versão corrigida pelo check de IA.", "error"); return; }
     // Guarda a rodada inteira (texto revisado + todos os pareceres), porque o reenvio limpa esses campos.
     const lk = dadosLinkVersao(item, link, mesmo);
+    // Ajustes vindos de uma aprovação revertida: o retorno externo continua valendo para a nova versão.
+    const manterExterna = !!item.statusExterno && !!reversaoAtual(item);
     const entrada = {
       ...lk.entrada,
+      ...(manterExterna ? { externaMantida: true } : {}),
       rodada: (item.historicoAjustes || []).length + 1,
       aprovador: item.aprovador,
       comentario: item.comentarios,
@@ -2981,7 +3025,7 @@ function ResendPanel({ item, onUpdate, toast }) {
       checkIA: exigeCheck ? true : item.checkIA,
       comentarios: "", dataDecisao: "",
       parecerSecundario: "", comentarioSecundario: "",
-      statusExterno: "", comentarioExterno: "", dataExterna: "",
+      ...(manterExterna ? {} : { statusExterno: "", comentarioExterno: "", dataExterna: "" }),
       imagensAjuste: [], anexosAprovacao: [],
       ...lk.patch,
       historicoAjustes: [...(item.historicoAjustes || []), entrada],
