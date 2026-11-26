@@ -373,14 +373,16 @@ fieldset.form-sec > legend + *{ clear:both; }
 .campo-texto{ display:flex; flex-direction:column; gap:6px; }
 .campo-texto-area{ position:relative; }
 .campo-texto-area .textarea{ width:100%; padding-right:44px; }
-.fmt-toggle{ position:absolute; top:8px; right:8px; width:28px; height:24px; border:1px solid transparent; background:transparent; border-radius:6px; font-family:var(--font-d); font-size:12.5px; font-weight:700; color:var(--ink-3); opacity:.75; }
+.fmt-toggle{ position:absolute; top:8px; right:18px; width:28px; height:24px; border:1px solid transparent; background:transparent; border-radius:6px; font-family:var(--font-d); font-size:12.5px; font-weight:700; color:var(--ink-3); opacity:.75; }
 .fmt-toggle:hover{ opacity:1; color:var(--ink); border-color:var(--line); background:var(--surface); }
 .fmt-toggle.is-on{ opacity:1; color:var(--accent); border-color:color-mix(in srgb, var(--accent) 40%, transparent); background:color-mix(in srgb, var(--accent) 8%, var(--surface)); }
 .campo-texto-bar{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .campo-texto-bar .campo-texto-dica{ margin-left:4px; }
 .campo-texto-dica{ font-size:12.5px; color:var(--ink-2); }
-.campo-texto-previa{ display:flex; flex-direction:column; gap:6px; }
-.campo-texto-previa .content-text{ padding:10px 14px; font-size:13.5px; max-height:220px; overflow:auto; }
+.editor-texto{ display:block; white-space:pre-wrap; overflow-wrap:anywhere; max-height:480px; overflow:auto; cursor:text; outline:none; }
+.editor-texto:empty::before{ content:attr(data-placeholder); color:var(--ink-3); pointer-events:none; }
+.editor-texto b{ font-weight:700; } .editor-texto s{ text-decoration:line-through; }
+.fmt-btn.is-on{ border-color:var(--accent); color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--surface)); }
 .diff-add{ background:#D7F2E2; color:#0B5E3C; text-decoration:none; border-radius:3px; }
 .diff-del{ background:#FBE3DE; color:#A3321C; text-decoration:line-through; border-radius:3px; }
 .cc-pop{ position:absolute; z-index:60; width:288px; max-width:calc(100% - 8px); background:var(--surface);
@@ -939,105 +941,161 @@ function colarComFormato(html, plano) {
   return out.replace(/\[(n|i|r)\]\[\/\1\]/g, "");
 }
 
-// Troca o trecho [a, b) do campo por `texto` pelo próprio navegador, para o Ctrl+Z desfazer.
-// Se o navegador não aceitar, cai para a troca direta pelo React.
-function trocarNoCampo(el, value, onChange, a, b, texto) {
-  el.focus();
-  el.setSelectionRange(a, b);
-  let ok = false;
-  try { ok = texto ? document.execCommand("insertText", false, texto) : (a === b || document.execCommand("delete")); } catch (e) { ok = false; }
-  if (!ok) onChange(value.slice(0, a) + texto + value.slice(b));
+// ── Editor visual ───────────────────────────────────────────────
+// Quem escreve vê o negrito, o itálico e o riscado aplicados direto no campo (contenteditable).
+// Por baixo, o valor continua sendo texto com marcações [n] [i] [r], igual ao que o card exibe.
+const escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+// Texto com marcações → HTML do editor (<b>, <i>, <s>, <br>).
+function marcadoParaHtml(t) {
+  t = String(t || "");
+  const tagDe = { "fmt-n": "b", "fmt-i": "i", "fmt-r": "s" };
+  let html = segmentosFormatados(t).filter((s) => !s.marcador).map((s) => {
+    const tags = (s.cls ? s.cls.split(" ") : []).map((c) => tagDe[c]).filter(Boolean);
+    const txt = escHtml(s.t).replace(/\n/g, "<br>");
+    return tags.map((g) => `<${g}>`).join("") + txt + tags.slice().reverse().map((g) => `</${g}>`).join("");
+  }).join("");
+  if (t.endsWith("\n")) html += "<br>"; // a última linha vazia só aparece com um <br> a mais
+  return html;
 }
 
-// Campo de texto com formatação. A barra fica escondida atrás do ícone "Aa" no canto do campo;
-// os atalhos Ctrl+B e Ctrl+I funcionam com ela fechada. Clicar de novo num formato aplicado tira o formato.
-function CampoTexto({ value, onChange, rows, placeholder }) {
-  const ref = React.useRef(null);
-  const [aviso, setAviso] = useS(false);
-  const [barra, setBarra] = useS(false);
-  const temFormato = marcasDe(value).trechos.length > 0;
+// Lista de caracteres com formato a partir de um nó HTML (editor ou HTML colado).
+function caracteresDoHtml(raiz) {
+  const peso = (v) => { v = String(v || "").trim().toLowerCase(); if (!v) return null; if (v === "bold" || v === "bolder") return true; if (v === "normal" || v === "lighter") return false; const n = parseInt(v, 10); return isNaN(n) ? null : n >= 600; };
+  const chars = [];
+  const quebra = (f) => { if (chars.length && chars[chars.length - 1].c !== "\n") chars.push({ c: "\n", f }); };
+  (function walk(node, f) {
+    if (node.nodeType === 3) { for (const c of node.nodeValue) chars.push({ c: c === " " ? " " : c, f }); return; }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (["style", "script", "head", "title", "meta", "xml"].includes(tag)) return;
+    const st = node.style || {};
+    const g = { ...f };
+    if (tag === "b" || tag === "strong") g.n = true;
+    if (tag === "i" || tag === "em") g.i = true;
+    if (tag === "s" || tag === "strike" || tag === "del") g.r = true;
+    const w = peso(st.fontWeight); if (w !== null) g.n = w;
+    if (st.fontStyle) g.i = /italic|oblique/.test(st.fontStyle);
+    if (/line-through/.test((st.textDecorationLine || "") + " " + (st.textDecoration || ""))) g.r = true;
+    if (tag === "br") { chars.push({ c: "\n", f: g }); return; }
+    const bloco = ["div", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "blockquote"].includes(tag);
+    if (bloco) quebra(g);
+    for (const c of node.childNodes) walk(c, g);
+  })(raiz, { n: false, i: false, r: false });
+  return chars;
+}
 
-  function selecao() {
-    const el = ref.current; if (!el) return null;
-    let a = el.selectionStart, b = el.selectionEnd;
-    while (a < b && /\s/.test(value[a])) a++;
-    while (b > a && /\s/.test(value[b - 1])) b--;
-    if (a === b) { setAviso(true); setBarra(true); el.focus(); return null; }
-    setAviso(false);
-    return { el, a, b };
+// Caracteres com formato → texto com marcações.
+function caracteresParaMarcado(chars) {
+  const ordem = ["n", "i", "r"];
+  let out = "", abertos = [];
+  chars.forEach(({ c, f }) => {
+    const quer = c === "\n" ? abertos.filter(() => false) : ordem.filter((t) => f[t]);
+    if (quer.join() !== abertos.join()) {
+      out += abertos.slice().reverse().map((t) => `[/${t}]`).join("") + quer.map((t) => `[${t}]`).join("");
+      abertos = quer;
+    }
+    out += c;
+  });
+  out += abertos.slice().reverse().map((t) => `[/${t}]`).join("");
+  return out.replace(/\[(n|i|r)\]\[\/\1\]/g, "");
+}
+
+// Conteúdo do editor → texto com marcações.
+function editorParaMarcado(el) {
+  const chars = caracteresDoHtml(el);
+  // O navegador deixa um <br> extra no fim para mostrar a última linha vazia.
+  if (el.lastChild && el.lastChild.nodeName === "BR" && chars.length && chars[chars.length - 1].c === "\n") chars.pop();
+  return caracteresParaMarcado(chars);
+}
+
+// Como o editor guardaria este texto (para comparar sem contar diferenças só de forma).
+function normalizarMarcado(t) {
+  const d = document.createElement("div");
+  d.innerHTML = marcadoParaHtml(t);
+  return editorParaMarcado(d);
+}
+
+// Campo de texto com formatação visual. A barra (N, I, S, Limpar) fica atrás do ícone "Aa";
+// Ctrl+B e Ctrl+I funcionam sempre, e Ctrl+Z desfaz (é o histórico do próprio navegador).
+function CampoTexto({ value, onChange, rows, placeholder, autoFocus }) {
+  const ref = React.useRef(null);
+  React.useEffect(() => { if (autoFocus && ref.current) ref.current.focus(); }, []);
+  const emitido = React.useRef(null); // último valor que o próprio editor mandou
+  const [barra, setBarra] = useS(false);
+  const [ativos, setAtivos] = useS({});
+
+  // Só redesenha o HTML quando o valor muda por fora (ex.: painel aberto com outro texto).
+  React.useEffect(() => {
+    const el = ref.current; if (!el) return;
+    if (value === emitido.current) return;
+    el.innerHTML = marcadoParaHtml(value);
+    emitido.current = value;
+  }, [value]);
+
+  // Estado dos botões (negrito/itálico/riscado ligados onde está o cursor).
+  React.useEffect(() => {
+    const atualizar = () => {
+      const el = ref.current; const s = window.getSelection();
+      if (!el || !s || !s.rangeCount || !el.contains(s.anchorNode)) return;
+      try { setAtivos({ n: document.queryCommandState("bold"), i: document.queryCommandState("italic"), r: document.queryCommandState("strikeThrough") }); } catch (e) {}
+    };
+    document.addEventListener("selectionchange", atualizar);
+    return () => document.removeEventListener("selectionchange", atualizar);
+  }, []);
+
+  function emitir() {
+    const el = ref.current; if (!el) return;
+    const v = editorParaMarcado(el);
+    if (v === emitido.current) return;
+    // Mesma aparência = mesmo texto (ex.: negrito de duas linhas guardado de outro jeito): não conta como edição.
+    if (emitido.current != null && v === normalizarMarcado(emitido.current)) return;
+    emitido.current = v;
+    onChange(v);
   }
-  function aplicar(novo, na, nb, el) {
-    // Troca só a parte que mudou, pelo navegador (assim o Ctrl+Z desfaz a formatação).
-    let p = 0; while (p < value.length && p < novo.length && value[p] === novo[p]) p++;
-    let s = 0; while (s < value.length - p && s < novo.length - p && value[value.length - 1 - s] === novo[novo.length - 1 - s]) s++;
-    trocarNoCampo(el, value, onChange, p, value.length - s, novo.slice(p, novo.length - s));
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(na, nb); });
+  function comando(cmd) {
+    const el = ref.current; if (!el) return;
+    el.focus();
+    try { document.execCommand("styleWithCSS", false, false); } catch (e) {}
+    document.execCommand(cmd, false, null);
+    emitir();
+  }
+  function teclas(e) {
+    if (e.key === "Enter") { e.preventDefault(); document.execCommand("insertLineBreak"); emitir(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "u" || e.key === "U")) e.preventDefault(); // sublinhado não é suportado
   }
   function colar(e) {
     const cd = e.clipboardData; if (!cd) return;
-    const texto = colarComFormato(cd.getData("text/html"), cd.getData("text/plain"));
-    if (texto == null) return; // sem formatação: colagem normal
     e.preventDefault();
-    const el = ref.current;
-    trocarNoCampo(el, value, onChange, el.selectionStart, el.selectionEnd, texto);
+    const plano = cd.getData("text/plain");
+    const marcado = colarComFormato(cd.getData("text/html"), plano);
+    document.execCommand("insertHTML", false, marcadoParaHtml(marcado != null ? marcado : plano));
+    emitir();
   }
-  function formatar(tipo) {
-    const s = selecao(); if (!s) return;
-    const { el, a, b } = s;
-    const abre = `[${tipo}]`, fecha = `[/${tipo}]`;
-    const antes = value.slice(0, a), trecho = value.slice(a, b), depois = value.slice(b);
-    if (antes.endsWith(abre) && depois.startsWith(fecha)) { // já formatado: tira
-      aplicar(antes.slice(0, -abre.length) + trecho + depois.slice(fecha.length), a - abre.length, b - abre.length, el);
-    } else if (trecho.startsWith(abre) && trecho.endsWith(fecha) && trecho.length > abre.length + fecha.length) {
-      const miolo = trecho.slice(abre.length, -fecha.length);
-      aplicar(antes + miolo + depois, a, a + miolo.length, el);
-    } else {
-      const limpo = trecho.split(abre).join("").split(fecha).join("");
-      aplicar(antes + abre + limpo + fecha + depois, a, a + abre.length + limpo.length + fecha.length, el);
-    }
-  }
-  function limpar() {
-    const s = selecao(); if (!s) return;
-    const { el, a, b } = s;
-    const limpo = value.slice(a, b).replace(new RegExp(RE_FORMATO.source, "g"), "");
-    aplicar(value.slice(0, a) + limpo + value.slice(b), a, a + limpo.length, el);
-  }
-  function atalho(e) {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    const k = e.key.toLowerCase();
-    const tipo = Object.keys(FORMATOS).find((t) => FORMATOS[t].tecla === k);
-    if (tipo) { e.preventDefault(); formatar(tipo); }
-  }
-  const botao = (tipo, conteudo, titulo) => (
-    <button key={tipo} type="button" className={"fmt-btn fmt-btn-" + tipo} title={titulo}
-      onMouseDown={(e) => e.preventDefault()} onClick={() => formatar(tipo)}>{conteudo}</button>
+  const botao = (cmd, chave, conteudo, titulo) => (
+    <button key={cmd} type="button" className={"fmt-btn" + (ativos[chave] ? " is-on" : "")} title={titulo} aria-pressed={!!ativos[chave]}
+      onMouseDown={(e) => e.preventDefault()} onClick={() => comando(cmd)}>{conteudo}</button>
   );
   return (
     <div className="campo-texto">
-      {barra && <div className="campo-texto-bar" role="toolbar" aria-label="Formatar o trecho selecionado">
-        {botao("n", <b>N</b>, "Negrito (Ctrl+B)")}
-        {botao("i", <i>I</i>, "Itálico (Ctrl+I)")}
-        {botao("r", <s>S</s>, "Riscado")}
+      {barra && <div className="campo-texto-bar" role="toolbar" aria-label="Formatar o texto">
+        {botao("bold", "n", <b>N</b>, "Negrito (Ctrl+B)")}
+        {botao("italic", "i", <i>I</i>, "Itálico (Ctrl+I)")}
+        {botao("strikeThrough", "r", <s>S</s>, "Riscado")}
         <span className="fmt-sep" />
         <button type="button" className="fmt-btn" title="Tirar a formatação do trecho selecionado"
-          onMouseDown={(e) => e.preventDefault()} onClick={limpar}>Limpar</button>
-        <span className="campo-texto-dica">
-          {aviso ? "Selecione um trecho do texto primeiro." : "Selecione um trecho e escolha o formato. Clique de novo para tirar."}
-        </span>
+          onMouseDown={(e) => e.preventDefault()} onClick={() => comando("removeFormat")}>Limpar</button>
+        <span className="campo-texto-dica">Selecione um trecho e escolha o formato.</span>
       </div>}
       <div className="campo-texto-area">
-        <textarea ref={ref} className="input textarea" rows={rows} value={value}
-          onChange={(e) => { setAviso(false); onChange(e.target.value); }} placeholder={placeholder} onKeyDown={atalho} onPaste={colar} />
+        <div ref={ref} className="input textarea editor-texto" contentEditable suppressContentEditableWarning
+          role="textbox" aria-multiline="true" aria-label={placeholder} data-placeholder={placeholder}
+          style={{ minHeight: `${(rows || 6) * 1.6 + 1.6}em` }}
+          onInput={emitir} onKeyDown={teclas} onPaste={colar} onBlur={emitir} />
         <button type="button" className={"fmt-toggle" + (barra ? " is-on" : "")} aria-pressed={barra}
           title={barra ? "Fechar a formatação" : "Formatar texto: negrito, itálico, riscado (atalhos Ctrl+B e Ctrl+I)"}
-          onMouseDown={(e) => e.preventDefault()} onClick={() => { setBarra(!barra); setAviso(false); }}>Aa</button>
+          onMouseDown={(e) => e.preventDefault()} onClick={() => setBarra(!barra)}>Aa</button>
       </div>
-      {temFormato && (
-        <div className="campo-texto-previa">
-          <span className="block-label">Como fica para quem aprova</span>
-          <div className="content-text"><TextoFormatado texto={value} /></div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1570,8 +1628,7 @@ function DecisionPanel({ item, onUpdate, toast }) {
       <div className="action-head"><Icon name="thumbUp" size={16} /><strong>Sua decisão</strong></div>
       {mode === "ajustes" && (
         <>
-          <textarea className="input textarea" rows={3} value={comment} autoFocus
-            onChange={(e) => setComment(e.target.value)}
+          <CampoTexto rows={3} value={comment} onChange={setComment} autoFocus
             placeholder="Descreva os ajustes necessários (obrigatório)." />
           <div style={{marginTop:8}}>
             <div style={{fontSize:12.5,color:"var(--ink-3)",marginBottom:6,fontWeight:500}}>
@@ -1630,8 +1687,7 @@ function DecisionPanel({ item, onUpdate, toast }) {
         </>
       )}
       {mode === "aprovar" && (
-        <textarea className="input textarea" rows={2} value={comment}
-          onChange={(e) => setComment(e.target.value)}
+        <CampoTexto rows={2} value={comment} onChange={setComment} autoFocus
           placeholder="Comentário (opcional)." />
       )}
       <div className="action-row">
@@ -2127,7 +2183,9 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
     if (editingComment === field) {
       return (
         <div style={{display:"flex",flexDirection:"column",gap:6}}>
-          <textarea className="input textarea" rows={3} value={editCommentDraft} onChange={e => setEditCommentDraft(e.target.value)} />
+          {field === "principal"
+            ? <CampoTexto rows={3} value={editCommentDraft} onChange={setEditCommentDraft} autoFocus />
+            : <textarea className="input textarea" rows={3} value={editCommentDraft} onChange={e => setEditCommentDraft(e.target.value)} />}
           <div style={{display:"flex",gap:6}}>
             <Button size="sm" variant="primary" icon="check2" disabled={!editCommentDraft.trim()} onClick={() => saveComment(field)}>Salvar</Button>
             <Button size="sm" variant="ghost" onClick={() => setEditingComment(null)}>Cancelar</Button>
@@ -2138,7 +2196,7 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
     if (!valor && !pode) return null;
     return (
       <div className={"tl-box" + (tom ? " is-" + tom : "")}>
-        {valor ? <p>{valor}</p> : <p className="tl-muted">Sem comentário.</p>}
+        {valor ? <p><TextoFormatado texto={valor} /></p> : <p className="tl-muted">Sem comentário.</p>}
         {pode && (
           <button className="cc-note-x is-edit tl-edit" title="Editar comentário" onClick={() => startEditComment(field, valor)}>
             <Icon name="edit" size={14} />
@@ -2228,7 +2286,7 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       corpo = <>
         {e.atual
           ? Comentario({ field: "principal", valor: e.comentario, pode: isApprover && !!e.comentario, tom: item.status === "Ajustes solicitados" ? "warn" : null })
-          : (e.comentario ? <div className="tl-box"><p>{e.comentario}</p></div> : null)}
+          : (e.comentario ? <div className="tl-box"><p><TextoFormatado texto={e.comentario} /></p></div> : null)}
         {Anexos({ imagens: e.imagens, anexos: e.anexos })}
       </>;
     } else if (e.tipo === "aprovou") {
@@ -2240,13 +2298,13 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
       head = <><b>{e.quem} (secundário): {e.parecer.toLowerCase()}</b>{e.atual && <EditedTag item={item} campo="comentarioSecundario" />}</>;
       corpo = e.atual
         ? Comentario({ field: "secundario", valor: e.comentario, pode: isSecondary && !!e.comentario, tom: e.parecer === "Com ressalvas" ? "warn" : null })
-        : (e.comentario ? <div className="tl-box"><p>{e.comentario}</p></div> : null);
+        : (e.comentario ? <div className="tl-box"><p><TextoFormatado texto={e.comentario} /></p></div> : null);
     } else if (e.tipo === "externa") {
       dot = <span className={"tl-dot " + (e.status === "Aprovado" ? "is-ok" : "is-ext")}><Icon name="globe" size={15} /></span>;
       head = <><b>{e.quem || "Aprovação externa"} (externa): {e.status === "Aprovado" ? "aprovou" : e.status.toLowerCase()}</b>{quando}{e.atual && <EditedTag item={item} campo="comentarioExterno" />}</>;
       corpo = e.atual
         ? Comentario({ field: "externo", valor: e.comentario, pode: (isApprover || isAuthor) && !!e.comentario, tom: e.status === "Com ressalvas" ? "warn" : null })
-        : (e.comentario ? <div className="tl-box"><p>{e.comentario}</p></div> : null);
+        : (e.comentario ? <div className="tl-box"><p><TextoFormatado texto={e.comentario} /></p></div> : null);
     } else if (e.tipo === "desfeita") {
       const chave = "d" + e.n + e.data;
       const aberta = !!abertas[chave];
