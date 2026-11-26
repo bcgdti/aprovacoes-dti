@@ -362,6 +362,27 @@ fieldset.form-sec > legend + *{ clear:both; }
 .cc-text{ cursor:text; }
 .cc-hl{ background:#FFF0C9; color:inherit; border-bottom:2px solid #FAA919; border-radius:3px; padding:0 1px; cursor:pointer; transition:.13s; }
 .cc-hl:hover,.cc-hl.is-active{ background:#FFE08F; }
+/* Formatação escolhida por quem envia (negrito, itálico, riscado) e mudanças entre versões */
+.fmt-n{ font-weight:700; }
+.fmt-i{ font-style:italic; }
+.fmt-r{ text-decoration:line-through; }
+.grifo-mk{ display:none; }
+.fmt-btn{ display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:28px; border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:0 8px; font-size:13px; font-weight:600; color:var(--ink); }
+.fmt-btn:hover{ border-color:var(--accent); }
+.fmt-sep{ width:1px; height:20px; background:var(--line); }
+.campo-texto{ display:flex; flex-direction:column; gap:6px; }
+.campo-texto-area{ position:relative; }
+.campo-texto-area .textarea{ width:100%; padding-right:44px; }
+.fmt-toggle{ position:absolute; top:8px; right:8px; width:28px; height:24px; border:1px solid transparent; background:transparent; border-radius:6px; font-family:var(--font-d); font-size:12.5px; font-weight:700; color:var(--ink-3); opacity:.75; }
+.fmt-toggle:hover{ opacity:1; color:var(--ink); border-color:var(--line); background:var(--surface); }
+.fmt-toggle.is-on{ opacity:1; color:var(--accent); border-color:color-mix(in srgb, var(--accent) 40%, transparent); background:color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+.campo-texto-bar{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.campo-texto-bar .campo-texto-dica{ margin-left:4px; }
+.campo-texto-dica{ font-size:12.5px; color:var(--ink-2); }
+.campo-texto-previa{ display:flex; flex-direction:column; gap:6px; }
+.campo-texto-previa .content-text{ padding:10px 14px; font-size:13.5px; max-height:220px; overflow:auto; }
+.diff-add{ background:#D7F2E2; color:#0B5E3C; text-decoration:none; border-radius:3px; }
+.diff-del{ background:#FBE3DE; color:#A3321C; text-decoration:line-through; border-radius:3px; }
 .cc-pop{ position:absolute; z-index:60; width:288px; max-width:calc(100% - 8px); background:var(--surface);
   border:1px solid var(--line); border-radius:var(--radius-sm); box-shadow:var(--shadow-pop);
   padding:12px; display:flex; flex-direction:column; gap:9px; animation:toastIn .14s ease; }
@@ -771,7 +792,7 @@ function fmtDate(s) {
 }
 
 function buildCheckText(it) {
-  const corpo = it.versaoCorrigida || it.conteudo;
+  const corpo = semFormato(it.versaoCorrigida || it.conteudo);
   return (
 `Faça o check deste conteúdo de marketing da dti seguindo as diretrizes do projeto.
 ${it.id ? `\nID: ${it.id}` : ""}
@@ -804,6 +825,268 @@ async function copyCheckText(it, toast) {
     catch { toast("Não consegui copiar automaticamente.", "error"); }
     ta.remove();
   }
+}
+
+/* ════════════════════ FORMATAÇÃO DO TEXTO E MUDANÇAS ENTRE VERSÕES ════════════════════ */
+// Quem envia ou corrige pode formatar trechos. No texto salvo, o trecho fica entre marcações:
+// [n]negrito[/n], [i]itálico[/i], [r]riscado[/r] (dá para combinar).
+// Na tela, as marcações ficam invisíveis mas continuam no DOM, para não deslocar os comentários de trecho.
+const FORMATOS = {
+  n:  { rot: "Negrito",  cls: "fmt-n",  tecla: "b" },
+  i:  { rot: "Itálico",  cls: "fmt-i",  tecla: "i" },
+  r:  { rot: "Riscado",  cls: "fmt-r" },
+};
+const RE_FORMATO = /\[(\/?)(n|i|r)\]/g;
+
+// Marcações válidas (pares abre/fecha) e os trechos formatados entre elas.
+function marcasDe(t) {
+  t = String(t || "");
+  const pilha = {}, tags = [], trechos = [];
+  const re = new RegExp(RE_FORMATO.source, "g"); let m;
+  while ((m = re.exec(t))) {
+    const tipo = m[2], pos = { a: m.index, b: m.index + m[0].length };
+    if (!m[1]) (pilha[tipo] = pilha[tipo] || []).push(pos);
+    else {
+      const ab = (pilha[tipo] || []).pop();
+      if (ab) { tags.push(ab, pos); trechos.push({ a: ab.b, b: pos.a, tipo }); }
+    }
+  }
+  return { tags, trechos };
+}
+function semFormato(t) {
+  t = String(t || "");
+  const { tags } = marcasDe(t);
+  return tags.slice().sort((x, y) => y.a - x.a).reduce((s, g) => s.slice(0, g.a) + s.slice(g.b), t);
+}
+
+// Quebra o texto em segmentos com as classes de formatação. `extras`: posições de corte adicionais (comentários).
+function segmentosFormatados(text, extras) {
+  const { tags, trechos } = marcasDe(text);
+  const bset = new Set([0, text.length, ...(extras || [])]);
+  tags.forEach((g) => { bset.add(g.a); bset.add(g.b); });
+  const pts = [...bset].filter((p) => p >= 0 && p <= text.length).sort((x, y) => x - y);
+  const segs = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1]; if (b <= a) continue;
+    const marcador = tags.some((g) => g.a <= a && b <= g.b);
+    const cls = marcador ? "" : [...new Set(trechos.filter((r) => r.a <= a && b <= r.b).map((r) => FORMATOS[r.tipo].cls))].join(" ");
+    segs.push({ a, b, t: text.slice(a, b), marcador, cls });
+  }
+  return segs;
+}
+
+// Texto só de leitura com a formatação aplicada (prévia, histórico de edições, versão desfeita).
+function TextoFormatado({ texto }) {
+  const t = String(texto || "");
+  return <>{segmentosFormatados(t).map((s, i) => s.marcador ? null
+    : s.cls ? <span key={i} className={s.cls}>{s.t}</span> : <React.Fragment key={i}>{s.t}</React.Fragment>)}</>;
+}
+
+// Colar do Google Docs / Word mantendo negrito, itálico e riscado.
+// O texto colado é o mesmo da colagem normal (text/plain); a formatação vem do text/html e é casada
+// caractere a caractere com ele. Devolve null quando o HTML não traz nenhuma dessas formatações.
+function colarComFormato(html, plano) {
+  if (!html || !plano) return null;
+  let doc;
+  try { doc = new DOMParser().parseFromString(html, "text/html"); } catch (e) { return null; }
+  const peso = (v) => { v = String(v || "").trim().toLowerCase(); if (!v) return null; if (v === "bold" || v === "bolder") return true; if (v === "normal" || v === "lighter") return false; const n = parseInt(v, 10); return isNaN(n) ? null : n >= 600; };
+  const chars = []; // { c, f: { n, i, r } }
+  (function walk(node, f) {
+    if (node.nodeType === 3) { for (const c of node.nodeValue) chars.push({ c, f }); return; }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (["style", "script", "head", "title", "meta", "xml"].includes(tag)) return;
+    const st = node.style || {};
+    const g = { ...f };
+    if (tag === "b" || tag === "strong") g.n = true;
+    if (tag === "i" || tag === "em") g.i = true;
+    if (tag === "s" || tag === "strike" || tag === "del") g.r = true;
+    const w = peso(st.fontWeight); if (w !== null) g.n = w;
+    if (st.fontStyle) g.i = /italic|oblique/.test(st.fontStyle);
+    const dec = (st.textDecorationLine || "") + " " + (st.textDecoration || "");
+    if (/line-through/.test(dec)) g.r = true;
+    if (tag === "br") chars.push({ c: "\n", f: g });
+    for (const c of node.childNodes) walk(c, g);
+  })(doc.body, { n: false, i: false, r: false });
+  if (!chars.some((x) => x.f.n || x.f.i || x.f.r)) return null;
+
+  // Casa cada caractere visível do texto puro com o próximo igual no HTML.
+  const P = [...plano], fs = new Array(P.length).fill(null);
+  let j = 0;
+  for (let k = 0; k < P.length; k++) {
+    if (/\s/.test(P[k])) continue;
+    let t = j;
+    while (t < chars.length && t - j < 80 && chars[t].c !== P[k]) t++;
+    if (t < chars.length && chars[t].c === P[k]) { fs[k] = chars[t].f; j = t + 1; }
+  }
+  // Espaço herda o formato só se o caractere visível antes e depois tiverem o mesmo.
+  const vazio = { n: false, i: false, r: false };
+  const ant = new Array(P.length), dep = new Array(P.length);
+  let u = vazio; for (let k = 0; k < P.length; k++) { if (fs[k]) u = fs[k]; ant[k] = u; }
+  u = vazio; for (let k = P.length - 1; k >= 0; k--) { if (fs[k]) u = fs[k]; dep[k] = u; }
+  const ordem = ["n", "i", "r"];
+  let out = "", abertos = [];
+  for (let k = 0; k < P.length; k++) {
+    const f = fs[k] || (/\s/.test(P[k]) && P[k] !== "\n" ? { n: ant[k].n && dep[k].n, i: ant[k].i && dep[k].i, r: ant[k].r && dep[k].r } : vazio);
+    const quer = ordem.filter((t) => f[t]);
+    if (quer.join() !== abertos.join()) {
+      out += abertos.slice().reverse().map((t) => `[/${t}]`).join("") + quer.map((t) => `[${t}]`).join("");
+      abertos = quer;
+    }
+    out += P[k];
+  }
+  out += abertos.slice().reverse().map((t) => `[/${t}]`).join("");
+  return out.replace(/\[(n|i|r)\]\[\/\1\]/g, "");
+}
+
+// Troca o trecho [a, b) do campo por `texto` pelo próprio navegador, para o Ctrl+Z desfazer.
+// Se o navegador não aceitar, cai para a troca direta pelo React.
+function trocarNoCampo(el, value, onChange, a, b, texto) {
+  el.focus();
+  el.setSelectionRange(a, b);
+  let ok = false;
+  try { ok = texto ? document.execCommand("insertText", false, texto) : (a === b || document.execCommand("delete")); } catch (e) { ok = false; }
+  if (!ok) onChange(value.slice(0, a) + texto + value.slice(b));
+}
+
+// Campo de texto com formatação. A barra fica escondida atrás do ícone "Aa" no canto do campo;
+// os atalhos Ctrl+B e Ctrl+I funcionam com ela fechada. Clicar de novo num formato aplicado tira o formato.
+function CampoTexto({ value, onChange, rows, placeholder }) {
+  const ref = React.useRef(null);
+  const [aviso, setAviso] = useS(false);
+  const [barra, setBarra] = useS(false);
+  const temFormato = marcasDe(value).trechos.length > 0;
+
+  function selecao() {
+    const el = ref.current; if (!el) return null;
+    let a = el.selectionStart, b = el.selectionEnd;
+    while (a < b && /\s/.test(value[a])) a++;
+    while (b > a && /\s/.test(value[b - 1])) b--;
+    if (a === b) { setAviso(true); setBarra(true); el.focus(); return null; }
+    setAviso(false);
+    return { el, a, b };
+  }
+  function aplicar(novo, na, nb, el) {
+    // Troca só a parte que mudou, pelo navegador (assim o Ctrl+Z desfaz a formatação).
+    let p = 0; while (p < value.length && p < novo.length && value[p] === novo[p]) p++;
+    let s = 0; while (s < value.length - p && s < novo.length - p && value[value.length - 1 - s] === novo[novo.length - 1 - s]) s++;
+    trocarNoCampo(el, value, onChange, p, value.length - s, novo.slice(p, novo.length - s));
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(na, nb); });
+  }
+  function colar(e) {
+    const cd = e.clipboardData; if (!cd) return;
+    const texto = colarComFormato(cd.getData("text/html"), cd.getData("text/plain"));
+    if (texto == null) return; // sem formatação: colagem normal
+    e.preventDefault();
+    const el = ref.current;
+    trocarNoCampo(el, value, onChange, el.selectionStart, el.selectionEnd, texto);
+  }
+  function formatar(tipo) {
+    const s = selecao(); if (!s) return;
+    const { el, a, b } = s;
+    const abre = `[${tipo}]`, fecha = `[/${tipo}]`;
+    const antes = value.slice(0, a), trecho = value.slice(a, b), depois = value.slice(b);
+    if (antes.endsWith(abre) && depois.startsWith(fecha)) { // já formatado: tira
+      aplicar(antes.slice(0, -abre.length) + trecho + depois.slice(fecha.length), a - abre.length, b - abre.length, el);
+    } else if (trecho.startsWith(abre) && trecho.endsWith(fecha) && trecho.length > abre.length + fecha.length) {
+      const miolo = trecho.slice(abre.length, -fecha.length);
+      aplicar(antes + miolo + depois, a, a + miolo.length, el);
+    } else {
+      const limpo = trecho.split(abre).join("").split(fecha).join("");
+      aplicar(antes + abre + limpo + fecha + depois, a, a + abre.length + limpo.length + fecha.length, el);
+    }
+  }
+  function limpar() {
+    const s = selecao(); if (!s) return;
+    const { el, a, b } = s;
+    const limpo = value.slice(a, b).replace(new RegExp(RE_FORMATO.source, "g"), "");
+    aplicar(value.slice(0, a) + limpo + value.slice(b), a, a + limpo.length, el);
+  }
+  function atalho(e) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    const tipo = Object.keys(FORMATOS).find((t) => FORMATOS[t].tecla === k);
+    if (tipo) { e.preventDefault(); formatar(tipo); }
+  }
+  const botao = (tipo, conteudo, titulo) => (
+    <button key={tipo} type="button" className={"fmt-btn fmt-btn-" + tipo} title={titulo}
+      onMouseDown={(e) => e.preventDefault()} onClick={() => formatar(tipo)}>{conteudo}</button>
+  );
+  return (
+    <div className="campo-texto">
+      {barra && <div className="campo-texto-bar" role="toolbar" aria-label="Formatar o trecho selecionado">
+        {botao("n", <b>N</b>, "Negrito (Ctrl+B)")}
+        {botao("i", <i>I</i>, "Itálico (Ctrl+I)")}
+        {botao("r", <s>S</s>, "Riscado")}
+        <span className="fmt-sep" />
+        <button type="button" className="fmt-btn" title="Tirar a formatação do trecho selecionado"
+          onMouseDown={(e) => e.preventDefault()} onClick={limpar}>Limpar</button>
+        <span className="campo-texto-dica">
+          {aviso ? "Selecione um trecho do texto primeiro." : "Selecione um trecho e escolha o formato. Clique de novo para tirar."}
+        </span>
+      </div>}
+      <div className="campo-texto-area">
+        <textarea ref={ref} className="input textarea" rows={rows} value={value}
+          onChange={(e) => { setAviso(false); onChange(e.target.value); }} placeholder={placeholder} onKeyDown={atalho} onPaste={colar} />
+        <button type="button" className={"fmt-toggle" + (barra ? " is-on" : "")} aria-pressed={barra}
+          title={barra ? "Fechar a formatação" : "Formatar texto: negrito, itálico, riscado (atalhos Ctrl+B e Ctrl+I)"}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => { setBarra(!barra); setAviso(false); }}>Aa</button>
+      </div>
+      {temFormato && (
+        <div className="campo-texto-previa">
+          <span className="block-label">Como fica para quem aprova</span>
+          <div className="content-text"><TextoFormatado texto={value} /></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Mudanças entre duas versões, palavra a palavra (LCS). Textos muito longos caem para linha a linha.
+function diffPalavras(antes, depois) {
+  const tok = (s) => String(s || "").match(/\s+|[^\s]+/g) || [];
+  let A = tok(antes), B = tok(depois);
+  if (A.length * B.length > 4000000) {
+    const lin = (s) => String(s || "").split(/(\n)/).filter((x) => x !== "");
+    A = lin(antes); B = lin(depois);
+  }
+  // Diferença só de espaço ou quebra de linha não conta como mudança (mostra o espaçamento da versão nova).
+  const ws = (x) => /^\s+$/.test(x);
+  const eq = (x, y) => x === y || (ws(x) && ws(y));
+  const n = A.length, m = B.length, W = m + 1;
+  const L = new Uint32Array((n + 1) * W);
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      L[i * W + j] = eq(A[i], B[j]) ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+  const out = [];
+  const push = (t, tipo) => { const u = out[out.length - 1]; if (u && u.tipo === tipo) u.t += t; else out.push({ t, tipo }); };
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (eq(A[i], B[j])) { push(B[j], "igual"); i++; j++; }
+    else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) { push(A[i], "del"); i++; }
+    else { push(B[j], "add"); j++; }
+  }
+  while (i < n) push(A[i++], "del");
+  while (j < m) push(B[j++], "add");
+  return out;
+}
+
+function DiffTexto({ antes, depois, nAntes }) {
+  const partes = diffPalavras(semFormato(antes), semFormato(depois));
+  const mudou = partes.some((p) => p.tipo !== "igual");
+  return (
+    <div className="content-block">
+      <span className="block-label" style={{ whiteSpace: "normal" }}>
+        Mudanças em relação à versão {nAntes} <span className="cc-hint">— <ins className="diff-add">verde</ins> entrou, <del className="diff-del">riscado</del> saiu</span>
+      </span>
+      <div className="content-text diff-text">
+        {mudou ? partes.map((p, i) => p.tipo === "add" ? <ins key={i} className="diff-add">{p.t}</ins>
+          : p.tipo === "del" ? <del key={i} className="diff-del">{p.t}</del>
+          : <React.Fragment key={i}>{p.t}</React.Fragment>)
+          : <span className="tl-muted">O texto é igual ao da versão {nAntes}.</span>}
+      </div>
+    </div>
+  );
 }
 
 /* ════════════════════ ENVIAR CONTEÚDO ════════════════════ */
@@ -871,8 +1154,7 @@ function SubmitView({ currentUser, onCreate, toast }) {
           </Field>
 
           <Field label="Texto completo" required hint="Post, e-mail, página…" error={errors.conteudo}>
-            <textarea className="input textarea" rows={7} value={form.conteudo}
-              onChange={(e) => set("conteudo")(e.target.value)}
+            <CampoTexto rows={7} value={form.conteudo} onChange={set("conteudo")}
               placeholder="Cole aqui o texto completo do conteúdo." />
           </Field>
 
@@ -1456,13 +1738,9 @@ function CommentableContent({ item, currentUser, onUpdate, versao, texto, rodada
   // Quebra o texto em segmentos, marcando os cobertos por comentários.
   const bset = new Set([0, text.length]);
   notes.forEach((n) => { if (n.end > n.start) { bset.add(Math.max(0, n.start)); bset.add(Math.min(text.length, n.end)); } });
-  const pts = [...bset].sort((x, y) => x - y);
-  const segs = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1]; if (b <= a) continue;
-    segs.push({ a, b, t: text.slice(a, b), cov: notes.filter((n) => n.start <= a && n.end >= b) });
-  }
-  const trim = (q, n) => (q.length > n ? q.slice(0, n) + "…" : q);
+  // Formatação: as marcações viram segmentos próprios (invisíveis) e o texto entre elas recebe as classes.
+  const segs = segmentosFormatados(text, [...bset]).map((sg) => ({ ...sg, cov: notes.filter((n) => n.start <= sg.a && n.end >= sg.b) }));
+  const trim = (q, n) => { q = semFormato(q); return q.length > n ? q.slice(0, n) + "…" : q; };
 
   return (
     <div className="content-block">
@@ -1473,10 +1751,12 @@ function CommentableContent({ item, currentUser, onUpdate, versao, texto, rodada
       )}
       <div className="content-text cc-text" ref={ref} onMouseUp={onMouseUp} title="Selecione um trecho para comentar"
         onMouseDown={() => { setPending(null); setSel(null); }}>
-        {segs.map((sg, i) => sg.cov.length ? (
-          <mark key={i} className={"cc-hl" + (sg.cov.some((n) => n.id === activeId) ? " is-active" : "")}
+        {segs.map((sg, i) => sg.marcador ? <span key={i} className="grifo-mk">{sg.t}</span>
+        : sg.cov.length ? (
+          <mark key={i} className={"cc-hl" + (sg.cls ? " " + sg.cls : "") + (sg.cov.some((n) => n.id === activeId) ? " is-active" : "")}
             onClick={() => setActiveId(sg.cov[sg.cov.length - 1].id)}>{sg.t}</mark>
-        ) : <React.Fragment key={i}>{sg.t}</React.Fragment>)}
+        ) : sg.cls ? <span key={i} className={sg.cls}>{sg.t}</span>
+        : <React.Fragment key={i}>{sg.t}</React.Fragment>)}
       </div>
 
       {pending && !sel && (
@@ -1908,8 +2188,20 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
         {e.posAprovacao && <span className="tl-tag is-link">{e.reabriu ? "pediu nova aprovação" : "atualização sem nova aprovação"}</span>}</>;
       const versao = e.n === 1 ? "original" : (e.atual ? "corrigida" : "anterior");
       const notaAutor = (e.antecipada || e.posAprovacao) && e.nota ? <div className="tl-box"><p><b>O que mudou:</b> {e.nota}</p></div> : null;
+      // Mudanças em relação à versão anterior (quando as duas têm o texto guardado).
+      const ant = e.n >= 2 && e.texto != null ? eventos.find((x) => x.tipo === "versao" && x.n === e.n - 1 && x.texto != null) : null;
+      const chaveM = "m" + e.n;
+      const verMud = !!(ant && abertas[chaveM]);
+      const botaoMud = ant ? (
+        <button className="tl-link" onClick={() => setAbertas({ ...abertas, [chaveM]: !verMud })}>
+          {verMud ? `Ver o texto da versão ${e.n} (com comentários)` : `Ver o que mudou desde a versão ${e.n - 1}`}
+        </button>
+      ) : null;
+      const diff = ant ? <DiffTexto antes={ant.texto} depois={e.texto} nAntes={e.n - 1} /> : null;
       if (e.atual) {
-        corpo = <>{notaAutor}<CommentableContent item={item} currentUser={currentUser} onUpdate={onUpdate} versao={versao} texto={e.texto} rodada={e.n} rotulo={null} /></>;
+        corpo = <>{notaAutor}{botaoMud}{verMud
+          ? <>{diff}{item.linkMidia && <a className="media-link" href={item.linkMidia} target="_blank" rel="noreferrer"><Icon name="link" size={14} />{item.linkMidia}</a>}</>
+          : <CommentableContent item={item} currentUser={currentUser} onUpdate={onUpdate} versao={versao} texto={e.texto} rodada={e.n} rotulo={null} />}</>;
       } else {
         const aberta = !!abertas[e.n];
         corpo = (
@@ -1918,8 +2210,9 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
             <button className="tl-link" onClick={() => setAbertas({ ...abertas, [e.n]: !aberta })}>
               {aberta ? `Ocultar versão ${e.n}` : `Ver versão ${e.n}`}
             </button>
+            {aberta && botaoMud}
             {aberta && (e.texto != null
-              ? <CommentableContent item={item} currentUser={currentUser} onUpdate={onUpdate} versao={versao} texto={e.texto} rodada={e.n} rotulo={null} semLink />
+              ? (verMud ? diff : <CommentableContent item={item} currentUser={currentUser} onUpdate={onUpdate} versao={versao} texto={e.texto} rodada={e.n} rotulo={null} semLink />)
               : <p className="tl-muted">O texto desta versão não foi guardado (rodadas anteriores a 27/10/2026 guardavam só a primeira e a última versão).</p>)}
             {aberta && e.link && (
               <a className="media-link" href={e.link} target="_blank" rel="noreferrer">
@@ -1966,7 +2259,7 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
         </button>
         {aberta && <div className="tl-box">
           {e.nota && <p><b>O que mudou (na versão desfeita):</b> {e.nota}</p>}
-          <p style={{ whiteSpace: "pre-wrap" }}>{e.texto || "(vazio)"}</p>
+          <p style={{ whiteSpace: "pre-wrap" }}>{e.texto ? <TextoFormatado texto={e.texto} /> : "(vazio)"}</p>
           {e.link && <a className="media-link" href={e.link} target="_blank" rel="noreferrer"><Icon name="link" size={14} />{e.link}</a>}
         </div>}
       </>;
@@ -2143,7 +2436,7 @@ function EditedTag({ item, campo }) {
           {lista.map((e, i) => (
             <div key={i}>
               <div className="edit-history-meta">Antes da edição de {e.por || "—"} em {fmtDate(e.data)}</div>
-              <p className="edit-history-text">{e.anterior || "(vazio)"}</p>
+              <p className="edit-history-text">{e.anterior ? <TextoFormatado texto={e.anterior} /> : "(vazio)"}</p>
             </div>
           ))}
         </div>
@@ -2526,7 +2819,7 @@ function EditPanel({ item, currentUser, onUpdate, toast, close }) {
         <input className="input" value={f.titulo} onChange={setE("titulo")} />
       </Field>
       <Field label={editingCorrected ? "Versão corrigida" : "Conteúdo"} required>
-        <textarea className="input textarea" rows={6} value={f.conteudo} onChange={setE("conteudo")} />
+        <CampoTexto rows={6} value={f.conteudo} onChange={set("conteudo")} />
       </Field>
       <div className="form-grid">
         <Field label="Link de mídia" hint="Opcional">
@@ -2642,7 +2935,7 @@ function ResendPanel({ item, onUpdate, toast }) {
     <div className="action-block">
       <div className="action-head"><Icon name="edit" size={16} /><strong>Versão corrigida</strong></div>
       <p className="action-note">Edite abaixo a versão com os ajustes pedidos e reenvie. A versão original continua visível para comparação.</p>
-      <textarea className="input textarea" rows={7} value={text} onChange={(e) => setText(e.target.value)}
+      <CampoTexto rows={7} value={text} onChange={setText}
         placeholder="Cole/edite aqui a versão corrigida do conteúdo." />
       <LinkVersaoCampo item={item} link={link} setLink={setLink} mesmo={mesmo} setMesmo={setMesmo} />
       {exigeCheck && (
@@ -2762,7 +3055,7 @@ function NovaVersaoPanel({ item, onUpdate, toast, close }) {
       <p className="action-note">{pos
         ? `O conteúdo já foi aprovado. A versão ${n} e a aprovação dela ficam guardadas na linha do tempo.`
         : `Use quando já houver correções antes da decisão. A versão ${n} fica guardada na linha do tempo e ${aprovador} passa a avaliar a nova.`}</p>
-      <textarea className="input textarea" rows={7} value={text} onChange={(e) => setText(e.target.value)}
+      <CampoTexto rows={7} value={text} onChange={setText}
         placeholder="Texto da nova versão." />
       <input className="input" value={nota} onChange={(e) => setNota(e.target.value)}
         placeholder={pos ? "O que mudou? (opcional — ex.: troquei a data no último card)" : "O que mudou? (opcional — ex.: correções sugeridas na reunião de hoje)"} />
