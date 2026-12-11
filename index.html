@@ -1452,6 +1452,37 @@ async function _notionPatch(token, pageId, props) {
   });
 }
 
+// Status do card no sistema → status nas colunas do Calendário Notion (desde 11/12/2026).
+// Envio/reenvio: "Aguardando aprovação". Ajustes pedidos: volta para "em andamento". Aprovado: aprovado.
+// Cancelado e outros: o Notion não é alterado.
+const STATUS_NOTION = {
+  aguardando: { texto: "Aguardando aprovação", arte: "Aguardando aprovação" },
+  andamento:  { texto: "Em andamento",         arte: "Arte em andamento" },
+  aprovado:   { texto: "Roteiro e/ou legenda aprovados", arte: "Arte aprovada" },
+};
+function estadoNotionDe(status) {
+  if (status === "Aguardando aprovação" || status === "Aguardando aprovação externa") return "aguardando";
+  if (status === "Ajustes solicitados") return "andamento";
+  if (status === "Aprovado") return "aprovado";
+  return null;
+}
+// Um PATCH por coluna: se uma opção não existir no Notion, a outra coluna ainda é atualizada.
+async function _notionStatus(token, pageId, tipoAprovacao, estado) {
+  const nomes = STATUS_NOTION[estado]; if (!nomes) return;
+  const tipo = tipoAprovacao || "Ambos";
+  if (tipo === "Texto" || tipo === "Ambos") await _notionPatch(token, pageId, { "Status Texto": { status: { name: nomes.texto } } }).catch(() => {});
+  if (tipo === "Arte" || tipo === "Ambos") await _notionPatch(token, pageId, { "Status Imagem/Vídeo": { status: { name: nomes.arte } } }).catch(() => {});
+}
+// Chamado quando o status do card muda (updateItem): leva o novo status para o Notion.
+async function syncNotionStatus(item) {
+  const token = window.__NOTION_TOKEN__;
+  const estado = estadoNotionDe(item.status);
+  if (!token || !item.notionId || !estado) return;
+  const page = await _notionFindPage(token, item.notionId);
+  if (!page) return;
+  await _notionStatus(token, page.id, item.tipoAprovacao, estado);
+}
+
 async function _notionComment(token, pageId, text) {
   await fetch(`https://api.notion.com/v1/comments`, {
     method: "POST",
@@ -1460,7 +1491,7 @@ async function _notionComment(token, pageId, text) {
   });
 }
 
-// Chamado no envio — só coloca os links (sem mudar status)
+// Chamado no envio (e ao vincular o ID depois): coloca os links e o status conforme o card.
 // Se já houver link no campo, salva o anterior como comentário no Notion antes de sobrescrever
 async function syncNotionUrl(item) {
   const token = window.__NOTION_TOKEN__;
@@ -1485,6 +1516,8 @@ async function syncNotionUrl(item) {
     props["Arte"] = { url: cardUrl };
   }
   await _notionPatch(token, page.id, props);
+  const estado = estadoNotionDe(item.status);
+  if (estado) await _notionStatus(token, page.id, tipo, estado);
 }
 
 // Notion → sistema: o "Dia de Postagem" do Calendário Notion manda na data de publicação dos cards vinculados.
@@ -4267,6 +4300,11 @@ function App() {
     if (label && items) {
       const it = items.find(x => x.id === id);
       if (it) notifyTeams(label, { ...it, ...patch });
+    }
+    // Status mudou: leva para o Calendário Notion (aguardando / em andamento / aprovado).
+    if (patch.status !== undefined && items) {
+      const it = items.find(x => x.id === id);
+      if (it && it.status !== patch.status) syncNotionStatus({ ...it, ...patch }).catch(() => {});
     }
     // Atualização otimista: muda na tela imediatamente.
     setItems(arr => arr ? arr.map(it => it.id === id ? { ...it, ...patch } : it) : arr);
