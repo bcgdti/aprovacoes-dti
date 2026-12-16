@@ -622,8 +622,13 @@ const CHANNELS = {
   "Site": { label: "Site", icon: "globe" },
   "Email": { label: "Email", icon: "mail" },
   "Mídia paga": { label: "Mídia paga", icon: "speakerphone" },
+  "Vídeo": { label: "Vídeo", icon: "video" },
   "Outro": { label: "Outro", icon: "dot" },
 };
+// Canal "Vídeo": a parte visual é o vídeo em si. O tipo continua salvo como "Arte"/"Ambos",
+// mas aparece como "Vídeo" na tela e, no Notion, o link vai para a coluna "Vídeo" (a "Arte" fica para a capa).
+const ehVideo = (it) => !!it && it.canal === "Vídeo";
+const rotuloTipo = (tipo, canal) => (canal === "Vídeo" ? ({ Arte: "Vídeo", Ambos: "Vídeo + texto" }[tipo] || tipo) : tipo);
 
 // ── Tipo de aprovação ───────────────────────────────────────────
 const APPROVAL_TYPES = ["Arte", "Texto", "Ambos"];
@@ -682,6 +687,7 @@ function Icon({ name, size = 18, style }) {
     trash: <><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /></>,
     externalLink: <><path d="M14 4h6v6" /><path d="M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></>,
     image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="M21 16l-5-5-9 9" /></>,
+    video: <><rect x="3" y="6" width="13" height="12" rx="2" /><path d="M16 10.5l5-3v9l-5-3" /></>,
     file: <><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" /><path d="M14 3v5h5" /></>,
     attachment: <path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-2.8-2.8l7.8-7.8" />,
     bookmark: <path d="M6 3h12v18l-6-4-6 4z" />,
@@ -803,7 +809,7 @@ function buildCheckText(it) {
 ${it.id ? `\nID: ${it.id}` : ""}
 Autor: ${it.autor}
 Canal: ${it.canal}
-Tipo de aprovação: ${it.tipoAprovacao}
+Tipo de aprovação: ${rotuloTipo(it.tipoAprovacao, it.canal)}
 Título: ${it.titulo}
 
 Conteúdo${it.versaoCorrigida ? " (versão corrigida)" : ""}:
@@ -1195,17 +1201,18 @@ function SubmitView({ currentUser, onCreate, toast }) {
         <fieldset className="form-sec">
           <legend className="form-sec-title">1. O conteúdo</legend>
           <div className="form-grid">
-            <Field label="O que vai ser avaliado" required hint={form.tipoAprovacao === "Arte" ? "Arte não exige check de IA" : null}>
+            <Field label="O que vai ser avaliado" required
+              hint={form.canal === "Vídeo" ? "Vídeo: o arquivo do vídeo em si. Roteiro ou legenda vão como Texto." : form.tipoAprovacao === "Arte" ? "Arte não exige check de IA" : null}>
               <div className="seg">
                 {APPROVAL_TYPES.map((t) => (
                   <button type="button" key={t}
                     className={"seg-btn" + (form.tipoAprovacao === t ? " is-active" : "")}
-                    onClick={() => set("tipoAprovacao")(t)}>{t}</button>
+                    onClick={() => set("tipoAprovacao")(t)}>{rotuloTipo(t, form.canal)}</button>
                 ))}
               </div>
             </Field>
             <Field label="Canal" required>
-              <Select value={form.canal} onChange={set("canal")} options={Object.keys(CHANNELS)} />
+              <Select value={form.canal} onChange={(v) => { set("canal")(v); if (v === "Vídeo") set("tipoAprovacao")("Arte"); }} options={Object.keys(CHANNELS)} />
             </Field>
           </div>
 
@@ -1457,7 +1464,7 @@ async function _notionPatch(token, pageId, props) {
 // Cancelado e outros: o Notion não é alterado.
 const STATUS_NOTION = {
   aguardando: { texto: "Aguardando aprovação", arte: "Aguardando aprovação" },
-  andamento:  { texto: "Em andamento",         arte: "Arte em andamento" },
+  andamento:  { texto: "Em andamento",         arte: "Arte em andamento", video: "Edição em andamento" },
   aprovado:   { texto: "Roteiro e/ou legenda aprovados", arte: "Arte aprovada" },
 };
 function estadoNotionDe(status) {
@@ -1467,11 +1474,12 @@ function estadoNotionDe(status) {
   return null;
 }
 // Um PATCH por coluna: se uma opção não existir no Notion, a outra coluna ainda é atualizada.
-async function _notionStatus(token, pageId, tipoAprovacao, estado) {
+async function _notionStatus(token, pageId, tipoAprovacao, estado, video) {
   const nomes = STATUS_NOTION[estado]; if (!nomes) return;
   const tipo = tipoAprovacao || "Ambos";
+  const visual = (video && nomes.video) || nomes.arte;
   if (tipo === "Texto" || tipo === "Ambos") await _notionPatch(token, pageId, { "Status Texto": { status: { name: nomes.texto } } }).catch(() => {});
-  if (tipo === "Arte" || tipo === "Ambos") await _notionPatch(token, pageId, { "Status Imagem/Vídeo": { status: { name: nomes.arte } } }).catch(() => {});
+  if (tipo === "Arte" || tipo === "Ambos") await _notionPatch(token, pageId, { "Status Imagem/Vídeo": { status: { name: visual } } }).catch(() => {});
 }
 // Chamado quando o status do card muda (updateItem): leva o novo status para o Notion.
 async function syncNotionStatus(item) {
@@ -1480,7 +1488,7 @@ async function syncNotionStatus(item) {
   if (!token || !item.notionId || !estado) return;
   const page = await _notionFindPage(token, item.notionId);
   if (!page) return;
-  await _notionStatus(token, page.id, item.tipoAprovacao, estado);
+  await _notionStatus(token, page.id, item.tipoAprovacao, estado, ehVideo(item));
 }
 
 async function _notionComment(token, pageId, text) {
@@ -1509,15 +1517,16 @@ async function syncNotionUrl(item) {
     props["Texto"] = { url: cardUrl };
   }
   if (tipo === "Arte" || tipo === "Ambos") {
-    const anterior = page.properties?.["Arte"]?.url;
+    const col = ehVideo(item) ? "Vídeo" : "Arte";
+    const anterior = page.properties?.[col]?.url;
     if (anterior && anterior !== cardUrl) {
-      await _notionComment(token, page.id, `🔗 Link anterior (Arte) substituído: ${anterior}`).catch(() => {});
+      await _notionComment(token, page.id, `🔗 Link anterior (${col}) substituído: ${anterior}`).catch(() => {});
     }
-    props["Arte"] = { url: cardUrl };
+    props[col] = { url: cardUrl };
   }
   await _notionPatch(token, page.id, props);
   const estado = estadoNotionDe(item.status);
-  if (estado) await _notionStatus(token, page.id, tipo, estado);
+  if (estado) await _notionStatus(token, page.id, tipo, estado, ehVideo(item));
 }
 
 // Notion → sistema: o "Dia de Postagem" do Calendário Notion manda na data de publicação dos cards vinculados.
@@ -1576,7 +1585,7 @@ async function syncNotion(item) {
   }
   if (tipo === "Arte" || tipo === "Ambos") {
     props["Status Imagem/Vídeo"] = { status: { name: "Arte aprovada" } };
-    props["Arte"] = { url: cardUrl };
+    props[ehVideo(item) ? "Vídeo" : "Arte"] = { url: cardUrl };
   }
   await _notionPatch(token, page.id, props);
 }
@@ -2577,7 +2586,7 @@ function ItemDetail({ item, currentUser, onUpdate, onDelete, toast }) {
         <div><dt>Aprovador</dt><dd>{item.aprovador || "—"}</dd></div>
         <div><dt>Secundário</dt><dd>{item.aprovadorSecundario ? <>{item.aprovadorSecundario} <span className="dd-sub">· {item.parecerSecundario || "sem parecer"}</span></> : <span className="dd-sub">Nenhum</span>}</dd></div>
         <div><dt>Aprovação externa</dt><dd>{item.precisaExterna ? <>{item.contatoExterno || "—"} <span className="dd-sub">· {item.statusExterno ? item.statusExterno.toLowerCase() : "pendente"}</span></> : <span className="dd-sub">Não precisa</span>}</dd></div>
-        <div><dt>Tipo</dt><dd>{item.tipoAprovacao || "—"}</dd></div>
+        <div><dt>Tipo</dt><dd>{item.tipoAprovacao ? rotuloTipo(item.tipoAprovacao, item.canal) : "—"}</dd></div>
         <div><dt>Publicação</dt><dd>{item.dataPostagem ? fmtDate(item.dataPostagem) : <span className="dd-sub">Sem data</span>}
           {mudancaNotion && <span className="dd-sub" title={"Atualizada pelo Notion em " + fmtDataHora(mudancaNotion.data)}> · atualizada pelo Notion (antes {fmtDate(mudancaNotion.anterior)})</span>}
         </dd></div>
@@ -2662,6 +2671,7 @@ function CancelPanel({ item, currentUser, onUpdate, toast, close }) {
 
 /* ════════════════════ ITEM DA FILA (accordion) ════════════════════ */
 const STATUS_ANDAMENTO = ["Aguardando aprovação", "Aguardando aprovação externa", "Ajustes solicitados"];
+const FILA_PADRAO = [...STATUS_ANDAMENTO, "Aprovado"]; // quadros marcados ao abrir a Fila
 const externaPendente = (it) => it.precisaExterna && it.statusExterno !== "Aprovado" && it.status !== "Cancelado";
 const emAndamento = (it) => STATUS_ANDAMENTO.includes(it.status) || externaPendente(it);
 
@@ -2742,8 +2752,11 @@ function QueueItem({ item, currentUser, onUpdate, onDelete, toast, open, onToggl
 const ORDENACOES = ["Data de publicação", "Envio mais recente"];
 
 function QueueView({ items, currentUser, onUpdate, onDelete, toast, initialOpenId }) {
-  // fStatus vazio = "em andamento" (os três primeiros quadros, mais aprovados que esperam a externa).
-  const [fStatus, setFStatus] = useS("");
+  // Quadros marcados (desde 16/12/2026): por padrão, os três em andamento e Aprovado; Cancelado fica de fora.
+  // Clicar num quadro marca ou desmarca aquele status.
+  const [marcados, setMarcados] = useS(FILA_PADRAO);
+  const ehPadrao = marcados.length === FILA_PADRAO.length && FILA_PADRAO.every((s) => marcados.includes(s));
+  const alternar = (s) => setMarcados((m) => (m.includes(s) ? m.filter((x) => x !== s) : [...m, s]));
   const [fCanal, setFCanal] = useS("");
   const [fPessoa, setFPessoa] = useS("");
   const [fOrdem, setFOrdem] = useS("");
@@ -2757,15 +2770,15 @@ function QueueView({ items, currentUser, onUpdate, onDelete, toast, initialOpenI
   }, [items]);
 
   // Sem ordenação escolhida: pendentes pela publicação mais próxima, os demais pelo envio mais recente.
-  const ordem = fOrdem || (!fStatus || STATUS_ANDAMENTO.includes(fStatus) ? "Data de publicação" : "Envio mais recente");
+  const ordem = fOrdem || (marcados.some((s) => STATUS_ANDAMENTO.includes(s)) ? "Data de publicação" : "Envio mais recente");
 
   const filtered = useMemo(() => {
     const lista = items.filter((it) => {
       if (it.id === initialOpenId) return true;
       // A busca procura em todos os status; sem busca vale o quadro escolhido.
       if (!q) {
-        if (!fStatus && !emAndamento(it)) return false;
-        if (fStatus && it.status !== fStatus && !(fStatus === "Aguardando aprovação externa" && externaPendente(it))) return false;
+        const visivel = marcados.includes(it.status) || (marcados.includes("Aguardando aprovação externa") && externaPendente(it));
+        if (!visivel) return false;
       }
       return (!fCanal || it.canal === fCanal) &&
         (!fPessoa || [it.autor, it.aprovador, it.aprovadorSecundario].includes(fPessoa)) &&
@@ -2774,15 +2787,18 @@ function QueueView({ items, currentUser, onUpdate, onDelete, toast, initialOpenI
     const envio = (it) => (parseData(it.dataEnvio) || 0);
     if (ordem === "Data de publicação") {
       const pub = (it) => (parseData(it.dataPostagem) || null);
+      // Em andamento primeiro (publicação mais próxima no topo); depois aprovados e cancelados, do mais recente ao mais antigo.
       return lista.sort((a, b) => {
+        const ea = emAndamento(a), eb = emAndamento(b);
+        if (ea !== eb) return ea ? -1 : 1;
         const pa = pub(a), pb = pub(b);
-        if (pa && pb) return pa - pb;
+        if (pa && pb) return ea ? pa - pb : pb - pa;
         if (pa || pb) return pa ? -1 : 1; // sem data vai para o fim
         return envio(b) - envio(a);
       });
     }
     return lista.sort((a, b) => envio(b) - envio(a));
-  }, [items, fStatus, fCanal, fPessoa, q, ordem, initialOpenId]);
+  }, [items, marcados, fCanal, fPessoa, q, ordem, initialOpenId]);
 
   useEffect_(() => {
     if (!initialOpenId) return;
@@ -2804,7 +2820,7 @@ function QueueView({ items, currentUser, onUpdate, onDelete, toast, initialOpenI
     return c;
   }, [items]);
 
-  const ativo = (s) => fStatus ? fStatus === s : STATUS_ANDAMENTO.includes(s);
+  const ativo = (s) => marcados.includes(s);
 
   return (
     <div className="view">
@@ -2816,7 +2832,7 @@ function QueueView({ items, currentUser, onUpdate, onDelete, toast, initialOpenI
       <div className="stat-row" style={{marginBottom:8}}>
         {[...STATUS_ANDAMENTO, ...STATUS_ORDER.filter(s => !STATUS_ANDAMENTO.includes(s))].map((s) => (
           <button key={s} className={"stat" + (ativo(s) ? " is-active" : "")} aria-pressed={ativo(s)}
-            onClick={() => setFStatus(fStatus === s ? "" : s)}>
+            onClick={() => alternar(s)}>
             <span className="stat-num" style={{ color: STATUS[s].color }}>{counts[s]}</span>
             <span className="stat-lab">{STATUS[s].label}</span>
           </button>
@@ -2824,8 +2840,9 @@ function QueueView({ items, currentUser, onUpdate, onDelete, toast, initialOpenI
       </div>
       <p className="stat-caption">
         {q ? <>Buscando em <b>todos os status</b>.</>
-          : fStatus ? <>Mostrando só <b>{STATUS[fStatus].label.toLowerCase()}</b>. <button className="tl-link" onClick={() => setFStatus("")}>Voltar para em andamento</button></>
-          : <>Mostrando os <b>{counts.andamento} em andamento</b> (os três primeiros quadros, incluindo aprovados que ainda esperam a externa). Clique num quadro para ver só aquele status.</>}
+          : !marcados.length ? <>Nenhum quadro marcado. <button className="tl-link" onClick={() => setMarcados(FILA_PADRAO)}>Voltar ao padrão</button></>
+          : <>Mostrando <b>{filtered.length}</b> conteúdo{filtered.length === 1 ? "" : "s"}: os em andamento primeiro, pela publicação mais próxima. Clique num quadro para marcar ou desmarcar.
+            {!ehPadrao && <> <button className="tl-link" onClick={() => setMarcados(FILA_PADRAO)}>Voltar ao padrão</button></>}</>}
       </p>
 
       <div className="filters">
@@ -2987,7 +3004,7 @@ function EditPanel({ item, currentUser, onUpdate, toast, close }) {
           {APPROVAL_TYPES.map((t) => (
             <button type="button" key={t}
               className={"seg-btn" + (f.tipoAprovacao === t ? " is-active" : "")}
-              onClick={() => set("tipoAprovacao")(t)}>{t}</button>
+              onClick={() => set("tipoAprovacao")(t)}>{rotuloTipo(t, f.canal)}</button>
           ))}
         </div>
       </Field>
@@ -4269,14 +4286,14 @@ function App() {
         const conflito = items.find(it =>
           it.notionId && String(it.notionId).replace(/\D/g, '') === nid &&
           ((cobreTexto(item.tipoAprovacao) && cobreTexto(it.tipoAprovacao)) ||
-           (cobreArte(item.tipoAprovacao)  && cobreArte(it.tipoAprovacao)))
+           (cobreArte(item.tipoAprovacao)  && cobreArte(it.tipoAprovacao) && ehVideo(item) === ehVideo(it)))
         );
         if (conflito) {
           const conflitoUrl = `https://aprovacoes-dti.pages.dev/?id=${conflito.id}`;
           showToast(React.createElement("span", null,
             `⚠️ ID ${item.notionId} já vinculado ao `,
             React.createElement("a", { href: conflitoUrl, target: "_blank", rel: "noopener noreferrer", style: { color: "inherit", fontWeight: 700, textDecoration: "underline" } }, conflito.id),
-            ` (${conflito.tipoAprovacao}). O link anterior no Notion será preservado como comentário.`
+            ` (${rotuloTipo(conflito.tipoAprovacao, conflito.canal)}). O link anterior no Notion será preservado como comentário.`
           ), "info");
         }
       }
