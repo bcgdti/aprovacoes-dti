@@ -2699,7 +2699,8 @@ function publicacao(it) {
   return { texto: "Publicar em " + fmtDate(it.dataPostagem) + sufixo, urgente };
 }
 
-function QueueItem({ item, currentUser, onUpdate, onDelete, toast, open, onToggle }) {
+// mostrarAutor: no "Depende de você" do Painel tudo está com a própria pessoa; ali a linha mostra quem enviou.
+function QueueItem({ item, currentUser, onUpdate, onDelete, toast, open, onToggle, mostrarAutor }) {
   function copyLink(e) {
     e.stopPropagation();
     const url = window.location.origin + window.location.pathname + "?id=" + encodeURIComponent(item.id);
@@ -2709,7 +2710,7 @@ function QueueItem({ item, currentUser, onUpdate, onDelete, toast, open, onToggl
     );
   }
 
-  const com = comQuem(item);
+  const com = mostrarAutor ? null : comQuem(item);
   const pub = publicacao(item);
   const extPend = item.status === "Aprovado" && externaPendente(item);
   const comExterno = !!com && (item.status === "Aguardando aprovação externa" || extPend);
@@ -2918,7 +2919,7 @@ function ApproverView({ items, currentUser, onUpdate, onDelete, toast, irParaFil
         <h2 className="painel-h">Depende de você · {depende.length}</h2>
         {depende.length === 0
           ? <p className="painel-vazio"><Icon name="check2" size={16} /> Nenhum conteúdo esperando sua aprovação ou seu parecer.</p>
-          : <div className="qlist">{depende.map((it) => <QueueItem key={it.id} {...props(it)} />)}</div>}
+          : <div className="qlist">{depende.map((it) => <QueueItem key={it.id} {...props(it)} mostrarAutor />)}</div>}
       </section>
 
       {aguardandoExterno.length > 0 && (
